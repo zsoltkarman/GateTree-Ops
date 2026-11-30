@@ -583,3 +583,76 @@ fn combined_deployment_pair_revalidates_and_waits_for_approval_before_deploying(
     );
     fs::remove_file(&manager.lock().unwrap().path).unwrap();
 }
+
+#[test]
+fn no_hosts_warning_retry_keeps_other_active_regions_and_requires_preceding_success() {
+    for active_status in ["running", "awaiting_approval"] {
+        let manager = manager(fixture("http://unused.test", false));
+        let mut manager = manager.lock().unwrap();
+        let set = &mut manager.job_sets[0];
+        set.status = active_status.into();
+        set.jobs[0].status = "completed".into();
+        set.jobs[1].status = "warning".into();
+        set.jobs[1].phase = Some("deployment".into());
+        set.jobs[1].deployment_job_id = Some(123);
+        set.jobs[1].log = "WARNING: OLAM reported that no hosts matched. The Queue has stopped and no following job will start.".into();
+        set.jobs[2].status = "stopped".into();
+        set.jobs[5].status = active_status.into();
+        set.jobs[5].deployment_job_id = Some(456);
+        let healthy = serde_json::to_value(&set.jobs[5]).unwrap();
+        let before = serde_json::to_value(&set.jobs[0]).unwrap();
+        // Neither a dependent check nor a later host in the failed lane can skip it.
+        assert!(manager.retry("query-a1", vec![]).is_err());
+        assert!(manager.retry("deploy-a2", vec![]).is_err());
+        let retried = manager.retry("deploy-a1", vec![]).unwrap();
+        assert_eq!(retried.status, "running");
+        assert_eq!(retried.jobs[1].status, "queued");
+        assert_eq!(retried.jobs[1].phase.as_deref(), Some("deployment"));
+        assert_eq!(retried.jobs[1].deployment_job_id, None);
+        assert_eq!(retried.jobs[1].validation_job_id, None);
+        assert_eq!(retried.jobs[2].status, "queued");
+        assert!(!Schedule::parse(&retried.plan_definition).unwrap().preceding_complete(&retried, 2));
+        assert_eq!(serde_json::to_value(&retried.jobs[5]).unwrap(), healthy);
+        assert_eq!(serde_json::to_value(&retried.jobs[0]).unwrap(), before);
+        assert!(retried.retry_scope.is_none());
+        // Retry does not bypass approval even though the previous remote job succeeded.
+        let set = &mut manager.job_sets[0];
+        activate_job(set, 1);
+        assert_eq!(set.jobs[1].status, "awaiting_approval");
+        assert_eq!(set.jobs[1].deployment_job_id, None);
+        fs::remove_file(&manager.path).unwrap();
+    }
+}
+
+#[test]
+fn no_hosts_warning_retry_launches_a_new_olam_job_before_following_checks() {
+    for limit in [1, 3] {
+        let server = Server::new(false);
+        let mut submission = fixture(&server.url, true);
+        submission.jobs.truncate(3);
+        let mut definition: Value = serde_json::from_str(&submission.plan_definition).unwrap();
+        definition["inputs"]["olam"]["parallel_regions"] = json!(limit);
+        submission.plan_definition = definition.to_string();
+        let credentials = submission.credentials.clone();
+        let manager = manager(submission);
+        {
+            let mut manager = manager.lock().unwrap();
+            let set = &mut manager.job_sets[0];
+            set.status = "warning".into();
+            for job in &mut set.jobs { job.status = "completed".into(); }
+            set.jobs[1].status = "warning".into();
+            set.jobs[1].phase = Some("deployment".into());
+            set.jobs[1].deployment_job_id = Some(999);
+            set.jobs[1].log = "WARNING: OLAM reported that no hosts matched. The Queue has stopped and no following job will start.".into();
+            set.jobs[2].status = "stopped".into();
+            let retried = manager.retry("deploy-a1", vec![]).unwrap();
+            assert_eq!(retried.jobs[1].deployment_job_id, None);
+        }
+        spawn_job_set_execution(manager.clone(), "parallel".into(), credentials);
+        let set = wait_for(&manager, |set| set.status == "completed");
+        assert!(set.jobs[1].deployment_job_id.is_some());
+        assert_ne!(set.jobs[1].deployment_job_id, Some(999));
+        assert_eq!(*server.events.lock().unwrap(), vec!["deploy-a1", "query-a1"]);
+        fs::remove_file(&manager.lock().unwrap().path).unwrap();
+    }
+}

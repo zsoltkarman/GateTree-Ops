@@ -202,8 +202,9 @@ function jobMarkup(plan, job, index, groupKey = null, collapsed = false) {
   const jobAction = recheckOlam ? "recheck_olam" : controlAction(job.status);
   const retryPair = deploymentPairChecks(plan, index).length > 0;
   const parallel = plan.parallelRegions > 1;
+  const retryOlamWarning = job.driver === "olam" && job.status === "warning" && parallel && Boolean(job.region);
   const previousIncomplete = plan.jobs.slice(0, index).some(previous => !["completed", "disabled"].includes(previous.status) && !(parallel && job.region && previous.region && job.region !== previous.region));
-  const blocked = plan.archived || job.status === "disabled" || !["stop", "approve"].includes(jobAction) && (previousIncomplete || !retryPair && !recheckOlam && parallel && (["running", "awaiting_approval"].includes(plan.status) || job.status === "completed"));
+  const blocked = plan.archived || job.status === "disabled" || !["stop", "approve"].includes(jobAction) && (previousIncomplete || !retryPair && !recheckOlam && !retryOlamWarning && parallel && (["running", "awaiting_approval"].includes(plan.status) || job.status === "completed"));
   const controlLabel = recheckOlam ? "Recheck OLAM status (no new deployment)" : retryPair ? "Restart deploy + Thanos" : `${actionLabel(jobAction)} Job`;
   const blockedTitle = plan.archived ? "Archived Plan is read-only" : job.status === "disabled" ? "Enable this job before starting it" : "Waiting for previous enabled jobs to complete";
   const sshHost = ["olam", "container"].includes(job.driver) && job.action === "deploy" && /^[a-z0-9:][a-z0-9.:\-]*$/i.test(job.target || "");
