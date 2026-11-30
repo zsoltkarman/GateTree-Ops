@@ -77,3 +77,21 @@ test("OLAM no-hosts warnings can restart while another region is active", () => 
   const global = { ...warning, region: null };
   assert.match(button(jobMarkup({ parallelRegions: 3, status: "running", jobs: [global] }, global, 0), "restart"), / disabled>/);
 });
+
+test("confirmed OLAM failures can restart while another region is active", () => {
+  const failed = { ...job, id: "failed", status: "failed", region: "a", olamMonitoringRetry: false };
+  const healthy = { ...job, id: "healthy", status: "running", region: "b" };
+  for (const status of ["running", "awaiting_approval"]) {
+    const plan = { parallelRegions: 3, status, jobs: [healthy, failed] };
+    assert(!/ disabled[ >]/.test(button(jobMarkup(plan, failed, 1), "restart")));
+    assert.match(button(jobMarkup({ ...plan, archived: true }, failed, 1), "restart"), / disabled>/);
+    for (const region of ["a", null]) {
+      const blocked = { ...plan, jobs: [{ ...healthy, region }, failed] };
+      assert.match(button(jobMarkup(blocked, failed, 1), "restart"), / disabled>/);
+    }
+    const unknown = { ...failed, olamMonitoringRetry: true };
+    const html = jobMarkup({ ...plan, jobs: [healthy, unknown] }, unknown, 1);
+    assert.equal(button(html, "restart"), undefined);
+    assert(!/ disabled[ >]/.test(button(html, "recheck_olam")));
+  }
+});

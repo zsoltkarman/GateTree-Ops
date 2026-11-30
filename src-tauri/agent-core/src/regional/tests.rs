@@ -585,17 +585,17 @@ fn combined_deployment_pair_revalidates_and_waits_for_approval_before_deploying(
 }
 
 #[test]
-fn no_hosts_warning_retry_keeps_other_active_regions_and_requires_preceding_success() {
-    for active_status in ["running", "awaiting_approval"] {
+fn known_olam_result_retry_keeps_other_active_regions_and_requires_preceding_success() {
+    for (job_status, active_status) in [("warning", "running"), ("warning", "awaiting_approval"), ("failed", "running"), ("failed", "awaiting_approval")] {
         let manager = manager(fixture("http://unused.test", false));
         let mut manager = manager.lock().unwrap();
         let set = &mut manager.job_sets[0];
         set.status = active_status.into();
         set.jobs[0].status = "completed".into();
-        set.jobs[1].status = "warning".into();
+        set.jobs[1].status = job_status.into();
         set.jobs[1].phase = Some("deployment".into());
         set.jobs[1].deployment_job_id = Some(123);
-        set.jobs[1].log = "WARNING: OLAM reported that no hosts matched. The Queue has stopped and no following job will start.".into();
+        set.jobs[1].log = if job_status == "failed" { "OLAM job 123 failed. Podman: address already in use." } else { "WARNING: OLAM reported that no hosts matched. The Queue has stopped and no following job will start." }.into();
         set.jobs[2].status = "stopped".into();
         set.jobs[5].status = active_status.into();
         set.jobs[5].deployment_job_id = Some(456);
@@ -625,8 +625,8 @@ fn no_hosts_warning_retry_keeps_other_active_regions_and_requires_preceding_succ
 }
 
 #[test]
-fn no_hosts_warning_retry_launches_a_new_olam_job_before_following_checks() {
-    for limit in [1, 3] {
+fn known_olam_result_retry_launches_a_new_olam_job_before_following_checks() {
+    for (limit, job_status) in [(1, "warning"), (3, "warning"), (1, "failed"), (3, "failed")] {
         let server = Server::new(false);
         let mut submission = fixture(&server.url, true);
         submission.jobs.truncate(3);
@@ -638,9 +638,9 @@ fn no_hosts_warning_retry_launches_a_new_olam_job_before_following_checks() {
         {
             let mut manager = manager.lock().unwrap();
             let set = &mut manager.job_sets[0];
-            set.status = "warning".into();
+            set.status = job_status.into();
             for job in &mut set.jobs { job.status = "completed".into(); }
-            set.jobs[1].status = "warning".into();
+            set.jobs[1].status = job_status.into();
             set.jobs[1].phase = Some("deployment".into());
             set.jobs[1].deployment_job_id = Some(999);
             set.jobs[1].log = "WARNING: OLAM reported that no hosts matched. The Queue has stopped and no following job will start.".into();

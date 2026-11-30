@@ -972,14 +972,14 @@ impl JobSetManager {
             self.persist()?;
             return Ok(result);
         }
-        // A no-hosts warning is a known OLAM result, not a lost status lookup.
+        // Confirmed failures and warnings are known OLAM results, not lost status lookups.
         // Retry that regional job with fresh IDs while healthy lanes keep running.
-        let retry_olam_warning = schedule.limit > 1
+        let retry_olam_result = schedule.limit > 1
             && schedule.region(&set.jobs[index]).is_some()
             && set.jobs[index].driver == "olam"
-            && set.jobs[index].status == "warning";
+            && matches!(set.jobs[index].status.as_str(), "failed" | "warning");
         if (matches!(set.status.as_str(), "running" | "awaiting_approval")
-            && !retry_olam_warning)
+            && !retry_olam_result)
             || !schedule.preceding_complete(set, index)
         {
             return Err(AgentIpcError::InvalidJobSet(
