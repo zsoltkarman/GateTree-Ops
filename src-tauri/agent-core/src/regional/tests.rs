@@ -5,6 +5,69 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const HOSTS: [&str; 7] = ["a1", "a2", "b1", "b2", "c1", "c2", "d1"];
 
+#[test]
+fn thanos_only_retry_preserves_deployment_and_other_active_regions() {
+    let manager = manager(fixture("http://unused.test", false));
+    let mut manager = manager.lock().unwrap();
+    let set = &mut manager.job_sets[0];
+    set.status = "running".into();
+    set.jobs[0].status = "completed".into();
+    set.jobs[1].status = "completed".into();
+    set.jobs[1].deployment_job_id = Some(84728);
+    set.jobs[1].log = "Original successful deployment".into();
+    set.jobs[2].status = "failed".into();
+    set.jobs[3].status = "stopped".into();
+    set.jobs[5].status = "running".into();
+    set.jobs[5].deployment_job_id = Some(84729);
+    let before = serde_json::to_value(&set.jobs).unwrap();
+    let fresh = r#"{"query":"vector(1)","query_revision":2}"#;
+    let retried = manager.retry_with_thanos_queries("query-a1", vec![], false,
+        vec![ThanosQueryUpdate {job_id:"query-a1".into(), payload:fresh.into()}]).unwrap();
+    assert!(retried.retry_scope.is_none());
+    assert_eq!(retried.jobs[2].status, "queued");
+    assert_eq!(retried.jobs[2].payload.as_deref(), Some(fresh));
+    assert!(retried.jobs[2].log.contains("No deployment will be restarted"));
+    for (index, job) in retried.jobs.iter().enumerate() {
+        if index != 2 { assert_eq!(serde_json::to_value(job).unwrap(), before[index]); }
+    }
+    // A stopped deployment is still a prerequisite, even for a stopped query.
+    manager.job_sets[0].jobs[4].status = "stopped".into();
+    assert!(manager.retry("query-a2", vec![]).is_err());
+    // Global barriers remain mandatory.
+    manager.job_sets[0].jobs[0].status = "failed".into();
+    manager.job_sets[0].jobs[2].status = "failed".into();
+    assert!(manager.retry("query-a1", vec![]).is_err());
+    fs::remove_file(&manager.path).unwrap();
+}
+
+#[test]
+fn inactive_thanos_only_retry_executes_no_deployments_and_preserves_stopped_jobs() {
+    let server = Server::new(false);
+    let manager = manager(fixture(&server.url, true));
+    let before;
+    {
+        let mut manager = manager.lock().unwrap();
+        let set = &mut manager.job_sets[0];
+        set.status = "failed".into();
+        set.jobs[0].status = "completed".into();
+        set.jobs[1].status = "completed".into();
+        set.jobs[1].deployment_job_id = Some(84728);
+        for job in &mut set.jobs[2..] { job.status = "stopped".into(); }
+        set.jobs[2].status = "failed".into();
+        before = serde_json::to_value(&set.jobs).unwrap();
+        let retried = manager.retry("query-a1", vec![]).unwrap();
+        assert_eq!(retried.retry_scope, Some(vec!["query-a1".into()]));
+    }
+    spawn_job_set_execution(manager.clone(), "parallel".into(), vec![]);
+    let finished = wait_for(&manager, |set| set.status == "stopped" && set.jobs[2].status == "completed");
+    assert!(finished.retry_scope.is_none());
+    assert_eq!(*server.events.lock().unwrap(), vec!["query-a1"]);
+    for (index, job) in finished.jobs.iter().enumerate() {
+        if index != 2 { assert_eq!(serde_json::to_value(job).unwrap(), before[index]); }
+    }
+    fs::remove_file(&manager.lock().unwrap().path).unwrap();
+}
+
 fn fixture(url: &str, automatic: bool) -> AgentJobSetSubmission {
     let mut jobs = vec![
         json!({"id":"before","sequence":0,"name":"Before","driver":"olam","action":"validate","target":url,"details":""}),
@@ -258,7 +321,7 @@ fn approving_another_region_does_not_cancel_workers_and_stop_stops_all_active_jo
 }
 
 #[test]
-fn retry_is_lane_scoped_preserves_completed_work_and_requeues_stopped_monitors() {
+fn thanos_retry_preserves_completed_work_and_does_not_resume_stopped_monitors() {
     let manager = manager(fixture("http://unused.test", true));
     {
         let mut manager = manager.lock().unwrap();
@@ -279,7 +342,7 @@ fn retry_is_lane_scoped_preserves_completed_work_and_requeues_stopped_monitors()
         let set = manager.retry("query-a1", vec![]).unwrap();
         assert_eq!(set.jobs[1].status, "completed");
         assert_eq!(set.jobs[3].status, "completed");
-        assert_eq!(set.jobs[5].status, "queued");
+        assert_eq!(set.jobs[5].status, "stopped");
         assert_eq!(set.jobs[5].deployment_job_id, Some(42));
         assert_eq!(set.jobs[2].status, "queued");
     }
@@ -334,6 +397,11 @@ fn multiple_failed_regions_can_be_retried_individually_without_redeploying_compl
     assert_eq!(set.jobs[6].status, "failed");
     manager.lock().unwrap().retry("query-b1", vec![]).unwrap();
     spawn_job_set_execution(manager.clone(), "parallel".into(), credentials);
+    wait_for(&manager, |set| set.status == "stopped" && set.jobs[6].status == "completed");
+    assert_eq!(*server.events.lock().unwrap(), vec!["query-a1", "query-b1"]);
+    // Retrying checks alone does not also execute the queued final barrier.
+    manager.lock().unwrap().retry("after", vec![]).unwrap();
+    spawn_job_set_execution(manager.clone(), "parallel".into(), vec![]);
     wait_for(&manager, |set| set.status == "completed");
     assert_eq!(
         *server.events.lock().unwrap(),

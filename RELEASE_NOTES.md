@@ -1,5 +1,7 @@
 GateTree-Ops
 
+- Unreleased: Failed or stopped Thanos checks can be retried independently after their prerequisites complete, including while other regions are active. The retry uses the latest saved query, preserves deployment results, and leaves stopped deployments untouched.
+
 - Unreleased: OLAM jobs with confirmed failures or no-hosts warnings can be restarted while other regions are active. Retry starts a fresh OLAM job, preserves completed work and healthy regional runs, and keeps dependent steps blocked until the retry succeeds.
 
 - Unreleased: Add a validated 18-query Kafka rolling-upgrade preset for three brokers (IDs 1,2,3; kafka1/kafka2/kafka3 DNS names), including source freshness, scrape health, current-node JDK 25.0.5.1, ISR, leadership, recovery and failures. Prepared workspace Query Sets activate on the next schema upgrade without changing existing Plans.

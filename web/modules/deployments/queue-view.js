@@ -201,11 +201,13 @@ function jobMarkup(plan, job, index, groupKey = null, collapsed = false) {
   const recheckOlam = job.driver === "olam" && job.status === "failed" && job.olamMonitoringRetry;
   const jobAction = recheckOlam ? "recheck_olam" : controlAction(job.status);
   const retryPair = deploymentPairChecks(plan, index).length > 0;
+  const retryThanos = job.driver === "thanos" && job.action === "query" && ["failed", "warning", "stopped", "denied"].includes(job.status)
+    && (!["running", "awaiting_approval"].includes(plan.status) || plan.parallelRegions > 1 && Boolean(job.region));
   const parallel = plan.parallelRegions > 1;
   const retryOlamResult = job.driver === "olam" && ["failed", "warning"].includes(job.status) && parallel && Boolean(job.region);
   const previousIncomplete = plan.jobs.slice(0, index).some(previous => !["completed", "disabled"].includes(previous.status) && !(parallel && job.region && previous.region && job.region !== previous.region));
-  const blocked = plan.archived || job.status === "disabled" || !["stop", "approve"].includes(jobAction) && (previousIncomplete || !retryPair && !recheckOlam && !retryOlamResult && parallel && (["running", "awaiting_approval"].includes(plan.status) || job.status === "completed"));
-  const controlLabel = recheckOlam ? "Recheck OLAM status (no new deployment)" : retryPair ? "Restart deploy + Thanos" : `${actionLabel(jobAction)} Job`;
+  const blocked = plan.archived || job.status === "disabled" || !["stop", "approve"].includes(jobAction) && (previousIncomplete || !retryPair && !retryThanos && !recheckOlam && !retryOlamResult && parallel && (["running", "awaiting_approval"].includes(plan.status) || job.status === "completed"));
+  const controlLabel = recheckOlam ? "Recheck OLAM status (no new deployment)" : retryPair ? "Restart deploy + Thanos" : retryThanos ? "Retry Thanos only (no deployment)" : `${actionLabel(jobAction)} Job`;
   const blockedTitle = plan.archived ? "Archived Plan is read-only" : job.status === "disabled" ? "Enable this job before starting it" : "Waiting for previous enabled jobs to complete";
   const sshHost = ["olam", "container"].includes(job.driver) && job.action === "deploy" && /^[a-z0-9:][a-z0-9.:\-]*$/i.test(job.target || "");
   return `<div class="queue-job-item" data-job-item="${escapeHtml(job.id)}"${groupKey ? ` data-job-group-membership="${escapeHtml(groupKey)}"` : ""}${collapsed ? " hidden" : ""}><div data-job-row="${escapeHtml(job.id)}" class="queue-job-row${job.status === "disabled" ? " is-disabled" : ""}">

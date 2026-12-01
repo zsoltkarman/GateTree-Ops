@@ -978,8 +978,14 @@ impl JobSetManager {
             && schedule.region(&set.jobs[index]).is_some()
             && set.jobs[index].driver == "olam"
             && matches!(set.jobs[index].status.as_str(), "failed" | "warning");
+        let retry_thanos = set.jobs[index].driver == "thanos"
+            && set.jobs[index].action == "query"
+            && matches!(set.jobs[index].status.as_str(), "failed" | "warning" | "stopped" | "denied");
+        let active_regional_thanos = retry_thanos
+            && schedule.limit > 1
+            && schedule.region(&set.jobs[index]).is_some();
         if (matches!(set.status.as_str(), "running" | "awaiting_approval")
-            && !retry_olam_result)
+            && !retry_olam_result && !active_regional_thanos)
             || !schedule.preceding_complete(set, index)
         {
             return Err(AgentIpcError::InvalidJobSet(
@@ -1001,6 +1007,27 @@ impl JobSetManager {
         }
         if !credentials.is_empty() {
             self.credentials.insert(set.id.clone(), credentials);
+        }
+        if retry_thanos {
+            let id = set.jobs[index].id.clone();
+            if set.retry_scope.as_ref().is_some_and(|scope| !scope.contains(&id)) {
+                return Err(AgentIpcError::InvalidJobSet(
+                    "Finish the selected retry before retrying other jobs.".into(),
+                ));
+            }
+            // An inactive Plan runs only this check. Active regional lanes
+            // continue unchanged, and stopped deployments stay stopped.
+            if !matches!(set.status.as_str(), "running" | "awaiting_approval") {
+                set.retry_scope = Some(vec![id]);
+            }
+            let job = &mut set.jobs[index];
+            job.status = "queued".into();
+            job.finished_at = None;
+            append_job_log(&mut job.log, "Retrying Thanos validation only. No deployment will be restarted.");
+            set.status = "running".into();
+            let result = set.clone();
+            self.persist()?;
+            return Ok(result);
         }
         if let Some(scope) = &set.retry_scope {
             if !scope.contains(&set.jobs[index].id) {
@@ -2987,7 +3014,8 @@ mod tests {
             ThanosQueryUpdate {job_id:deploy_id,payload:"{}".into()},
         ]).unwrap();
         assert_eq!(serde_json::to_value(&retried.jobs[0]).unwrap(), deploy);
-        assert_eq!(retried.jobs[1].status,"running");
+        assert_eq!(retried.jobs[1].status,"queued");
+        assert_eq!(retried.retry_scope.as_deref(), Some(std::slice::from_ref(&query_id)));
         assert_eq!(retried.jobs[1].payload.as_deref(),Some(fresh));
         manager.job_sets[0].jobs[1].status = "completed".into();
         manager.refresh_thanos_queries(vec![ThanosQueryUpdate {job_id:query_id,payload:"{}".into()}]).unwrap();

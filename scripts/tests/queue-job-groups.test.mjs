@@ -113,3 +113,19 @@ test('pair association never crosses another deployment or accepts a different h
  assert.equal(deploymentPairChecks({jobs:[deploy,job('next','completed',2),check]},0).length,0);
  assert.equal(deploymentPairChecks({jobs:[deploy,{...check,status:'running'}]},0).length,0);
 });
+
+test('failed Thanos can retry alone while other regions are active, but prerequisites still block',()=>{
+ const deploy={...job('deploy','completed',1),target:'host-a',region:'a'};
+ const check={...job('query','failed',2),driver:'thanos',action:'query',target:'host-a',region:'a'};
+ const other={...job('other','running',3),target:'host-b',region:'b'};
+ const p={id:'p',status:'running',parallelRegions:3,jobs:[deploy,check,other]};
+ const button=plan=>jobGroupsMarkup(plan,{}).match(/<button[^>]*data-control-job="query"[^>]*data-control-action="(?:restart|start)"[^>]*>/)?.[0];
+ assert.match(button(p),/aria-label="Retry Thanos only \(no deployment\)"/);
+ assert.doesNotMatch(button(p),/ disabled[ >]/);
+ assert.doesNotMatch(button({...p,jobs:[deploy,{...check,status:'stopped'},other]}),/ disabled[ >]/);
+ assert.match(button({...p,jobs:[{...deploy,status:'stopped'},check,other]}),/ disabled[ >]/);
+ assert.match(button({...p,archived:true}),/ disabled[ >]/);
+ assert.match(button({...p,jobs:[deploy,{...check,region:null},other]}),/ disabled[ >]/);
+ const blocked={...job('barrier','failed',0),driver:'jira',target:null,region:null};
+ assert.match(button({...p,jobs:[blocked,deploy,check,other]}),/ disabled[ >]/);
+});
