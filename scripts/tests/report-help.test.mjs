@@ -24,8 +24,9 @@ test("copyable report steps use supported variables and explicit ZIP configurati
   }
   assert.equal(planReport.report.scope, "plan");
   assert.equal(planReport.report.attachments[0].source, "plan_log");
-  assert(planReport.report.comment_template.includes("{{deployments}}"));
-  assert(planReport.report.deployment_template.includes("{{job_id}}"));
+  for (const field of ["service", "version", "environment", "deployment_result", "regions", "deployment_method", "failed_count"])
+    assert(planReport.report.comment_template.includes(`{{${field}}}`), field);
+  assert(!Object.hasOwn(planReport.report, "deployment_template"));
   assert.equal(deploymentReport.report.scope, "deployment");
 });
 

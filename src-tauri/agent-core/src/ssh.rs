@@ -67,24 +67,43 @@ pub struct SshLocalTunnel {
 impl SshLocalTunnel {
     pub fn validate_all(tunnels: &[Self]) -> Result<(), String> {
         let mut ports = std::collections::HashSet::new();
-        if tunnels.len() > 32 { return Err("At most 32 local tunnels are supported.".into()); }
+        if tunnels.len() > 32 {
+            return Err("At most 32 local tunnels are supported.".into());
+        }
         for tunnel in tunnels {
             let host = &tunnel.destination_host;
             let valid_host = host.parse::<std::net::IpAddr>().is_ok()
-                || (!host.is_empty() && host.len() <= 253 && host.split('.').all(|label|
-                    !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
-                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')));
+                || (!host.is_empty()
+                    && host.len() <= 253
+                    && host.split('.').all(|label| {
+                        !label.is_empty()
+                            && label.len() <= 63
+                            && !label.starts_with('-')
+                            && !label.ends_with('-')
+                            && label
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    }));
             if tunnel.source_port == 0 || tunnel.destination_port == 0 || !valid_host {
                 return Err("Tunnels require ports between 1 and 65535 and a valid destination hostname or IP address.".into());
             }
-            if !ports.insert(tunnel.source_port) { return Err("Each tunnel needs a different local source port.".into()); }
+            if !ports.insert(tunnel.source_port) {
+                return Err("Each tunnel needs a different local source port.".into());
+            }
         }
         Ok(())
     }
 
     fn forward_spec(&self) -> String {
-        let host = if self.destination_host.contains(':') { format!("[{}]", self.destination_host) } else { self.destination_host.clone() };
-        format!("127.0.0.1:{}:{}:{}", self.source_port, host, self.destination_port)
+        let host = if self.destination_host.contains(':') {
+            format!("[{}]", self.destination_host)
+        } else {
+            self.destination_host.clone()
+        };
+        format!(
+            "127.0.0.1:{}:{}:{}",
+            self.source_port, host, self.destination_port
+        )
     }
 }
 
@@ -238,23 +257,44 @@ impl SshSessionManager {
         // A server or key agent that stalls must not outlive the IPC request.
         let (handle, channel) = self.runtime.block_on(async {
             tokio::time::timeout(timeout, async {
-                let mut handle = client::connect(
-                    Arc::new(client_config()), (host.as_str(), port), handler,
-                ).await?;
+                let mut handle =
+                    client::connect(Arc::new(client_config()), (host.as_str(), port), handler)
+                        .await?;
                 if !authenticate(&mut handle, &username, authentication).await? {
-                    let _ = handle.disconnect(Disconnect::ByApplication, "authentication failed", "en").await;
+                    let _ = handle
+                        .disconnect(Disconnect::ByApplication, "authentication failed", "en")
+                        .await;
                     return Err(SshManagerError::AuthenticationFailed);
                 }
                 let channel = handle.channel_open_session().await?;
-                channel.request_pty(false, "xterm-256color", u32::from(columns), u32::from(rows), 0, 0, &[]).await?;
+                channel
+                    .request_pty(
+                        false,
+                        "xterm-256color",
+                        u32::from(columns),
+                        u32::from(rows),
+                        0,
+                        0,
+                        &[],
+                    )
+                    .await?;
                 channel.request_shell(false).await?;
                 Ok::<_, SshManagerError>((handle, channel))
-            }).await.map_err(|_| SshManagerError::Timeout)?
+            })
+            .await
+            .map_err(|_| SshManagerError::Timeout)?
         })?;
-        let mut sessions = self.sessions.lock().map_err(|_| SshManagerError::StatePoisoned)?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| SshManagerError::StatePoisoned)?;
         if self.stopping.load(Ordering::Acquire) {
             drop(sessions);
-            let _ = self.runtime.block_on(handle.disconnect(Disconnect::ByApplication, "Agent stopped", "en"));
+            let _ = self.runtime.block_on(handle.disconnect(
+                Disconnect::ByApplication,
+                "Agent stopped",
+                "en",
+            ));
             return Err(SshManagerError::TerminalClosed);
         }
         let (mut reader, writer) = channel.split();
@@ -398,7 +438,10 @@ impl SshSessionManager {
             keepalive_interval_seconds: KEEPALIVE_INTERVAL.as_secs(),
             keepalive_max_failures: KEEPALIVE_MAX_FAILURES,
         };
-        let mut sessions = self.sessions.lock().map_err(|_| SshManagerError::StatePoisoned)?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| SshManagerError::StatePoisoned)?;
         if self.stopping.load(Ordering::Acquire) {
             let mut child = child;
             let _ = child.kill();
@@ -446,7 +489,8 @@ impl SshSessionManager {
     pub(crate) fn disconnect(&self, id: &str) -> Result<(), SshManagerError> {
         let session = self
             .sessions
-            .lock().map_err(|_| SshManagerError::StatePoisoned)?
+            .lock()
+            .map_err(|_| SshManagerError::StatePoisoned)?
             .remove(id)
             .ok_or(SshManagerError::SessionNotFound)?;
         match session.backend {
@@ -467,10 +511,11 @@ impl SshSessionManager {
     }
 
     pub(crate) fn write_terminal(&self, id: &str, data: Vec<u8>) -> Result<(), SshManagerError> {
-        let sessions = self.sessions.lock().map_err(|_| SshManagerError::StatePoisoned)?;
-        let session = sessions
-            .get(id)
-            .ok_or(SshManagerError::SessionNotFound)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| SshManagerError::StatePoisoned)?;
+        let session = sessions.get(id).ok_or(SshManagerError::SessionNotFound)?;
         if session.closed.load(Ordering::Acquire) {
             return Err(SshManagerError::TerminalClosed);
         }
@@ -495,10 +540,11 @@ impl SshSessionManager {
         rows: u16,
     ) -> Result<(), SshManagerError> {
         validate_terminal_size(columns, rows)?;
-        let sessions = self.sessions.lock().map_err(|_| SshManagerError::StatePoisoned)?;
-        let session = sessions
-            .get(id)
-            .ok_or(SshManagerError::SessionNotFound)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| SshManagerError::StatePoisoned)?;
+        let session = sessions.get(id).ok_or(SshManagerError::SessionNotFound)?;
         match &session.backend {
             SessionBackend::Russh { writer, .. } => self
                 .runtime
@@ -521,10 +567,11 @@ impl SshSessionManager {
         offset: Option<u64>,
         maximum_bytes: usize,
     ) -> Result<SshTerminalChunk, SshManagerError> {
-        let sessions = self.sessions.lock().map_err(|_| SshManagerError::StatePoisoned)?;
-        let session = sessions
-            .get(id)
-            .ok_or(SshManagerError::SessionNotFound)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| SshManagerError::StatePoisoned)?;
+        let session = sessions.get(id).ok_or(SshManagerError::SessionNotFound)?;
         let output = session
             .output
             .lock()
@@ -715,8 +762,12 @@ async fn connect_platform_ssh_agent()
 
 fn validate_request(request: &SshConnectRequest) -> Result<(), SshManagerError> {
     SshLocalTunnel::validate_all(&request.local_tunnels).map_err(SshManagerError::InvalidTunnel)?;
-    if !request.local_tunnels.is_empty() && !matches!(request.authentication, SshAuthentication::OpenSsh) {
-        return Err(SshManagerError::InvalidTunnel("Local tunnels require Terminal login (OpenSSH).".into()));
+    if !request.local_tunnels.is_empty()
+        && !matches!(request.authentication, SshAuthentication::OpenSsh)
+    {
+        return Err(SshManagerError::InvalidTunnel(
+            "Local tunnels require Terminal login (OpenSSH).".into(),
+        ));
     }
     validate_host(&request.host, request.port)?;
     validate_terminal_size(request.columns, request.rows)?;
@@ -835,9 +886,13 @@ pub(crate) enum SshManagerError {
     AuthenticationFailed,
     #[error("SSH agent authentication is unavailable: {0}")]
     SshAgentUnavailable(String),
-    #[error("SSH requested additional authentication responses. Use Terminal login to answer password or MFA prompts interactively; the saved password was not sent again.")]
+    #[error(
+        "SSH requested additional authentication responses. Use Terminal login to answer password or MFA prompts interactively; the saved password was not sent again."
+    )]
     TooManyAuthenticationPrompts,
-    #[error("SSH connection setup timed out after 15 seconds (handshake, authentication or shell setup)")]
+    #[error(
+        "SSH connection setup timed out after 15 seconds (handshake, authentication or shell setup)"
+    )]
     Timeout,
     #[error("SSH session was not found")]
     SessionNotFound,
@@ -1000,8 +1055,15 @@ mod tests {
                             let config = Arc::clone(&config);
                             let keyboard_responses = Arc::clone(&server_keyboard_responses);
                             tokio::spawn(async move {
-                                if let Ok(session) =
-                                    server::run_stream(config, socket, TestHandler { auth_delay, keyboard_responses }).await
+                                if let Ok(session) = server::run_stream(
+                                    config,
+                                    socket,
+                                    TestHandler {
+                                        auth_delay,
+                                        keyboard_responses,
+                                    },
+                                )
+                                .await
                                 {
                                     let _ = session.await;
                                 }
@@ -1035,30 +1097,75 @@ mod tests {
         let manager = SshSessionManager::new().unwrap();
         let result = manager.connect(SshConnectRequest {
             local_tunnels: Vec::new(),
-            connection_id: "repeat-prompt".into(), name: "Repeated prompt".into(),
-            host: server.address.ip().to_string(), port: server.address.port(),
+            connection_id: "repeat-prompt".into(),
+            name: "Repeated prompt".into(),
+            host: server.address.ip().to_string(),
+            port: server.address.port(),
             username: USERNAME.into(),
-            authentication: SshAuthentication::KeyboardInteractive { response: PASSWORD.into() },
-            trusted_host_key: server.public_key.clone(), columns: 80, rows: 24,
+            authentication: SshAuthentication::KeyboardInteractive {
+                response: PASSWORD.into(),
+            },
+            trusted_host_key: server.public_key.clone(),
+            columns: 80,
+            rows: 24,
         });
-        assert!(matches!(result, Err(SshManagerError::TooManyAuthenticationPrompts)));
+        assert!(matches!(
+            result,
+            Err(SshManagerError::TooManyAuthenticationPrompts)
+        ));
         assert_eq!(server.keyboard_responses.load(Ordering::SeqCst), 1);
         assert!(manager.list().is_empty());
     }
 
     #[test]
     fn local_tunnels_validate_ports_destinations_and_unique_listeners() {
-        let good = SshLocalTunnel { source_port: 13306, destination_host: "127.0.0.1".into(), destination_port: 3306 };
+        let good = SshLocalTunnel {
+            source_port: 13306,
+            destination_host: "127.0.0.1".into(),
+            destination_port: 3306,
+        };
         assert!(SshLocalTunnel::validate_all(&[]).is_ok());
         assert!(SshLocalTunnel::validate_all(&[good.clone()]).is_ok());
         assert!(SshLocalTunnel::validate_all(&[good.clone(), good.clone()]).is_err());
-        assert!(SshLocalTunnel::validate_all(&[SshLocalTunnel { source_port: 0, ..good.clone() }]).is_err());
-        assert!(SshLocalTunnel::validate_all(&[SshLocalTunnel { destination_port: 0, ..good.clone() }]).is_err());
-        for host in ["", "host:22", "host\n-L", "-option", "host/path", "host name"] {
-            assert!(SshLocalTunnel::validate_all(&[SshLocalTunnel { destination_host: host.into(), ..good.clone() }]).is_err(), "{host}");
+        assert!(
+            SshLocalTunnel::validate_all(&[SshLocalTunnel {
+                source_port: 0,
+                ..good.clone()
+            }])
+            .is_err()
+        );
+        assert!(
+            SshLocalTunnel::validate_all(&[SshLocalTunnel {
+                destination_port: 0,
+                ..good.clone()
+            }])
+            .is_err()
+        );
+        for host in [
+            "",
+            "host:22",
+            "host\n-L",
+            "-option",
+            "host/path",
+            "host name",
+        ] {
+            assert!(
+                SshLocalTunnel::validate_all(&[SshLocalTunnel {
+                    destination_host: host.into(),
+                    ..good.clone()
+                }])
+                .is_err(),
+                "{host}"
+            );
         }
         for host in ["db.internal", "::1", "2001:db8::1"] {
-            assert!(SshLocalTunnel::validate_all(&[SshLocalTunnel { destination_host: host.into(), ..good.clone() }]).is_ok());
+            assert!(
+                SshLocalTunnel::validate_all(&[SshLocalTunnel {
+                    destination_host: host.into(),
+                    ..good.clone()
+                }])
+                .is_ok()
+            );
         }
     }
 
@@ -1069,20 +1176,40 @@ mod tests {
         let mut command = CommandBuilder::new(openssh_executable());
         // -G prints the effective configuration and exits without connecting.
         command.args(["-G", "-F", "/dev/null"]);
-        let session = manager.connect_openssh_with_command(SshConnectRequest {
-            local_tunnels: vec![
-                SshLocalTunnel { source_port: 13306, destination_host: "127.0.0.1".into(), destination_port: 3306 },
-                SshLocalTunnel { source_port: 15432, destination_host: "::1".into(), destination_port: 5432 },
-            ],
-            connection_id: "config-probe".into(), name: "Configuration".into(),
-            host: "unused.test".into(), port: 22, username: "test-user".into(),
-            authentication: SshAuthentication::OpenSsh, trusted_host_key: String::new(),
-            columns: 80, rows: 24,
-        }, command).unwrap();
+        let session = manager
+            .connect_openssh_with_command(
+                SshConnectRequest {
+                    local_tunnels: vec![
+                        SshLocalTunnel {
+                            source_port: 13306,
+                            destination_host: "127.0.0.1".into(),
+                            destination_port: 3306,
+                        },
+                        SshLocalTunnel {
+                            source_port: 15432,
+                            destination_host: "::1".into(),
+                            destination_port: 5432,
+                        },
+                    ],
+                    connection_id: "config-probe".into(),
+                    name: "Configuration".into(),
+                    host: "unused.test".into(),
+                    port: 22,
+                    username: "test-user".into(),
+                    authentication: SshAuthentication::OpenSsh,
+                    trusted_host_key: String::new(),
+                    columns: 80,
+                    rows: 24,
+                },
+                command,
+            )
+            .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let output = loop {
             let chunk = manager.read_terminal(&session.id, None, 65536).unwrap();
-            if chunk.closed { break String::from_utf8_lossy(&chunk.data).replace('\r', ""); }
+            if chunk.closed {
+                break String::from_utf8_lossy(&chunk.data).replace('\r', "");
+            }
             assert!(std::time::Instant::now() < deadline);
             thread::sleep(Duration::from_millis(10));
         };
@@ -1091,11 +1218,19 @@ mod tests {
             "localforward 127.0.0.1:13306 127.0.0.1:3306",
             "localforward 127.0.0.1:15432 ::1:5432",
             "preferredauthentications keyboard-interactive,password",
-            "pubkeyauthentication false", "hostbasedauthentication no",
-            "gssapiauthentication no", "identityagent none",
-            "numberofpasswordprompts 1", "connectionattempts 1",
+            "pubkeyauthentication false",
+            "hostbasedauthentication no",
+            "gssapiauthentication no",
+            "identityagent none",
+            "numberofpasswordprompts 1",
+            "connectionattempts 1",
         ] {
-            assert!(output.lines().any(|line| line.replace(['[', ']'], "") == expected), "Missing {expected}: {output}");
+            assert!(
+                output
+                    .lines()
+                    .any(|line| line.replace(['[', ']'], "") == expected),
+                "Missing {expected}: {output}"
+            );
         }
         manager.disconnect(&session.id).unwrap();
     }
@@ -1105,14 +1240,23 @@ mod tests {
         let server = TestServer::start_with_auth_delay(Duration::from_secs(5));
         let manager = SshSessionManager::new().unwrap();
         let started = std::time::Instant::now();
-        let result = manager.connect_with_timeout(SshConnectRequest {
-            local_tunnels: Vec::new(),
-            connection_id: "slow-auth".into(), name: "Slow authentication".into(),
-            host: server.address.ip().to_string(), port: server.address.port(),
-            username: USERNAME.into(),
-            authentication: SshAuthentication::Password { password: PASSWORD.into() },
-            trusted_host_key: server.public_key.clone(), columns: 80, rows: 24,
-        }, Duration::from_millis(300));
+        let result = manager.connect_with_timeout(
+            SshConnectRequest {
+                local_tunnels: Vec::new(),
+                connection_id: "slow-auth".into(),
+                name: "Slow authentication".into(),
+                host: server.address.ip().to_string(),
+                port: server.address.port(),
+                username: USERNAME.into(),
+                authentication: SshAuthentication::Password {
+                    password: PASSWORD.into(),
+                },
+                trusted_host_key: server.public_key.clone(),
+                columns: 80,
+                rows: 24,
+            },
+            Duration::from_millis(300),
+        );
         assert!(matches!(result, Err(SshManagerError::Timeout)));
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(manager.list().is_empty());
@@ -1137,46 +1281,79 @@ mod tests {
         assert!(validate_request(&request).is_err());
         request.username = "remote-user".into();
         assert!(validate_request(&request).is_ok());
-        request.local_tunnels = vec![SshLocalTunnel { source_port: 13306, destination_host: "127.0.0.1".into(), destination_port: 3306 }];
+        request.local_tunnels = vec![SshLocalTunnel {
+            source_port: 13306,
+            destination_host: "127.0.0.1".into(),
+            destination_port: 3306,
+        }];
         assert!(validate_request(&request).is_ok());
-        request.authentication = SshAuthentication::Password { password: "test".into() };
-        assert!(matches!(validate_request(&request), Err(SshManagerError::InvalidTunnel(_))));
+        request.authentication = SshAuthentication::Password {
+            password: "test".into(),
+        };
+        assert!(matches!(
+            validate_request(&request),
+            Err(SshManagerError::InvalidTunnel(_))
+        ));
     }
 
     #[cfg(unix)]
     #[test]
     fn terminal_login_exposes_password_and_mfa_prompts_before_authentication_finishes() {
         use std::os::unix::fs::PermissionsExt;
-        let directory = std::env::temp_dir().join(format!("gatetree-interactive-test-{}", Uuid::new_v4()));
+        let directory =
+            std::env::temp_dir().join(format!("gatetree-interactive-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let script = directory.join("fake-ssh");
         std::fs::write(&script, "#!/bin/sh\nstty -echo\nprintf 'Password: '\nIFS= read -r login_password\nprintf '\\r\\nMFA: '\nIFS= read -r login_otp\nunset login_password login_otp\nstty echo\nprintf '\\r\\nAuthenticated\\r\\n'\nIFS= read -r keep_open\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let manager = SshSessionManager::new().unwrap();
-        let session = manager.connect_openssh_with_command(SshConnectRequest {
-            local_tunnels: Vec::new(),
-            connection_id: "interactive-test".into(), name: "Test terminal login".into(),
-            host: "unused.test".into(), port: 22, username: "test-user".into(),
-            authentication: SshAuthentication::OpenSsh, trusted_host_key: String::new(), columns: 80, rows: 24,
-        }, CommandBuilder::new(&script)).unwrap();
+        let session = manager
+            .connect_openssh_with_command(
+                SshConnectRequest {
+                    local_tunnels: Vec::new(),
+                    connection_id: "interactive-test".into(),
+                    name: "Test terminal login".into(),
+                    host: "unused.test".into(),
+                    port: 22,
+                    username: "test-user".into(),
+                    authentication: SshAuthentication::OpenSsh,
+                    trusted_host_key: String::new(),
+                    columns: 80,
+                    rows: 24,
+                },
+                CommandBuilder::new(&script),
+            )
+            .unwrap();
         let wait_for = |expected: &str| {
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
             loop {
                 let chunk = manager.read_terminal(&session.id, None, 4096).unwrap();
                 let output = String::from_utf8_lossy(&chunk.data).to_string();
-                if output.contains(expected) { return output; }
-                assert!(!chunk.closed, "Terminal closed before showing {expected}: {output}");
-                assert!(std::time::Instant::now() < deadline, "Missing {expected}: {output}");
+                if output.contains(expected) {
+                    return output;
+                }
+                assert!(
+                    !chunk.closed,
+                    "Terminal closed before showing {expected}: {output}"
+                );
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Missing {expected}: {output}"
+                );
                 thread::sleep(Duration::from_millis(10));
             }
         };
         let first = wait_for("Password: ");
         assert!(!first.contains("Authenticated"));
-        manager.write_terminal(&session.id, b"test-password\r".to_vec()).unwrap();
+        manager
+            .write_terminal(&session.id, b"test-password\r".to_vec())
+            .unwrap();
         let second = wait_for("MFA: ");
         assert!(!second.contains("test-password"));
         assert!(!second.contains("Authenticated"));
-        manager.write_terminal(&session.id, b"123456\r".to_vec()).unwrap();
+        manager
+            .write_terminal(&session.id, b"123456\r".to_vec())
+            .unwrap();
         let authenticated = wait_for("Authenticated");
         assert!(!authenticated.contains("123456"));
         manager.disconnect(&session.id).unwrap();
@@ -1210,18 +1387,22 @@ mod tests {
             })
             .unwrap();
         assert_eq!(manager.list(), vec![session.clone()]);
-        let second = manager.connect(SshConnectRequest {
-            local_tunnels: Vec::new(),
-            connection_id: "connection-2".into(),
-            name: "Second test host".into(),
-            host: server.address.ip().to_string(),
-            port: server.address.port(),
-            username: USERNAME.into(),
-            authentication: SshAuthentication::Password { password: PASSWORD.into() },
-            trusted_host_key: scanned.public_key,
-            columns: 80,
-            rows: 24,
-        }).unwrap();
+        let second = manager
+            .connect(SshConnectRequest {
+                local_tunnels: Vec::new(),
+                connection_id: "connection-2".into(),
+                name: "Second test host".into(),
+                host: server.address.ip().to_string(),
+                port: server.address.port(),
+                username: USERNAME.into(),
+                authentication: SshAuthentication::Password {
+                    password: PASSWORD.into(),
+                },
+                trusted_host_key: scanned.public_key,
+                columns: 80,
+                rows: 24,
+            })
+            .unwrap();
         assert_eq!(manager.list().len(), 2);
 
         manager

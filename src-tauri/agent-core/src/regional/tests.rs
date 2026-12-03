@@ -21,14 +21,29 @@ fn thanos_only_retry_preserves_deployment_and_other_active_regions() {
     set.jobs[5].deployment_job_id = Some(84729);
     let before = serde_json::to_value(&set.jobs).unwrap();
     let fresh = r#"{"query":"vector(1)","query_revision":2}"#;
-    let retried = manager.retry_with_thanos_queries("query-a1", vec![], false,
-        vec![ThanosQueryUpdate {job_id:"query-a1".into(), payload:fresh.into()}]).unwrap();
+    let retried = manager
+        .retry_with_thanos_queries(
+            "query-a1",
+            vec![],
+            false,
+            vec![ThanosQueryUpdate {
+                job_id: "query-a1".into(),
+                payload: fresh.into(),
+            }],
+        )
+        .unwrap();
     assert!(retried.retry_scope.is_none());
     assert_eq!(retried.jobs[2].status, "queued");
     assert_eq!(retried.jobs[2].payload.as_deref(), Some(fresh));
-    assert!(retried.jobs[2].log.contains("No deployment will be restarted"));
+    assert!(
+        retried.jobs[2]
+            .log
+            .contains("No deployment will be restarted")
+    );
     for (index, job) in retried.jobs.iter().enumerate() {
-        if index != 2 { assert_eq!(serde_json::to_value(job).unwrap(), before[index]); }
+        if index != 2 {
+            assert_eq!(serde_json::to_value(job).unwrap(), before[index]);
+        }
     }
     // A stopped deployment is still a prerequisite, even for a stopped query.
     manager.job_sets[0].jobs[4].status = "stopped".into();
@@ -52,18 +67,24 @@ fn inactive_thanos_only_retry_executes_no_deployments_and_preserves_stopped_jobs
         set.jobs[0].status = "completed".into();
         set.jobs[1].status = "completed".into();
         set.jobs[1].deployment_job_id = Some(84728);
-        for job in &mut set.jobs[2..] { job.status = "stopped".into(); }
+        for job in &mut set.jobs[2..] {
+            job.status = "stopped".into();
+        }
         set.jobs[2].status = "failed".into();
         before = serde_json::to_value(&set.jobs).unwrap();
         let retried = manager.retry("query-a1", vec![]).unwrap();
         assert_eq!(retried.retry_scope, Some(vec!["query-a1".into()]));
     }
     spawn_job_set_execution(manager.clone(), "parallel".into(), vec![]);
-    let finished = wait_for(&manager, |set| set.status == "stopped" && set.jobs[2].status == "completed");
+    let finished = wait_for(&manager, |set| {
+        set.status == "stopped" && set.jobs[2].status == "completed"
+    });
     assert!(finished.retry_scope.is_none());
     assert_eq!(*server.events.lock().unwrap(), vec!["query-a1"]);
     for (index, job) in finished.jobs.iter().enumerate() {
-        if index != 2 { assert_eq!(serde_json::to_value(job).unwrap(), before[index]); }
+        if index != 2 {
+            assert_eq!(serde_json::to_value(job).unwrap(), before[index]);
+        }
     }
     fs::remove_file(&manager.lock().unwrap().path).unwrap();
 }
@@ -397,7 +418,9 @@ fn multiple_failed_regions_can_be_retried_individually_without_redeploying_compl
     assert_eq!(set.jobs[6].status, "failed");
     manager.lock().unwrap().retry("query-b1", vec![]).unwrap();
     spawn_job_set_execution(manager.clone(), "parallel".into(), credentials);
-    wait_for(&manager, |set| set.status == "stopped" && set.jobs[6].status == "completed");
+    wait_for(&manager, |set| {
+        set.status == "stopped" && set.jobs[6].status == "completed"
+    });
     assert_eq!(*server.events.lock().unwrap(), vec!["query-a1", "query-b1"]);
     // Retrying checks alone does not also execute the queued final barrier.
     manager.lock().unwrap().retry("after", vec![]).unwrap();
@@ -654,7 +677,12 @@ fn combined_deployment_pair_revalidates_and_waits_for_approval_before_deploying(
 
 #[test]
 fn known_olam_result_retry_keeps_other_active_regions_and_requires_preceding_success() {
-    for (job_status, active_status) in [("warning", "running"), ("warning", "awaiting_approval"), ("failed", "running"), ("failed", "awaiting_approval")] {
+    for (job_status, active_status) in [
+        ("warning", "running"),
+        ("warning", "awaiting_approval"),
+        ("failed", "running"),
+        ("failed", "awaiting_approval"),
+    ] {
         let manager = manager(fixture("http://unused.test", false));
         let mut manager = manager.lock().unwrap();
         let set = &mut manager.job_sets[0];
@@ -679,7 +707,11 @@ fn known_olam_result_retry_keeps_other_active_regions_and_requires_preceding_suc
         assert_eq!(retried.jobs[1].deployment_job_id, None);
         assert_eq!(retried.jobs[1].validation_job_id, None);
         assert_eq!(retried.jobs[2].status, "queued");
-        assert!(!Schedule::parse(&retried.plan_definition).unwrap().preceding_complete(&retried, 2));
+        assert!(
+            !Schedule::parse(&retried.plan_definition)
+                .unwrap()
+                .preceding_complete(&retried, 2)
+        );
         assert_eq!(serde_json::to_value(&retried.jobs[5]).unwrap(), healthy);
         assert_eq!(serde_json::to_value(&retried.jobs[0]).unwrap(), before);
         assert!(retried.retry_scope.is_none());
@@ -707,7 +739,9 @@ fn known_olam_result_retry_launches_a_new_olam_job_before_following_checks() {
             let mut manager = manager.lock().unwrap();
             let set = &mut manager.job_sets[0];
             set.status = job_status.into();
-            for job in &mut set.jobs { job.status = "completed".into(); }
+            for job in &mut set.jobs {
+                job.status = "completed".into();
+            }
             set.jobs[1].status = job_status.into();
             set.jobs[1].phase = Some("deployment".into());
             set.jobs[1].deployment_job_id = Some(999);
@@ -720,7 +754,10 @@ fn known_olam_result_retry_launches_a_new_olam_job_before_following_checks() {
         let set = wait_for(&manager, |set| set.status == "completed");
         assert!(set.jobs[1].deployment_job_id.is_some());
         assert_ne!(set.jobs[1].deployment_job_id, Some(999));
-        assert_eq!(*server.events.lock().unwrap(), vec!["deploy-a1", "query-a1"]);
+        assert_eq!(
+            *server.events.lock().unwrap(),
+            vec!["deploy-a1", "query-a1"]
+        );
         fs::remove_file(&manager.lock().unwrap().path).unwrap();
     }
 }

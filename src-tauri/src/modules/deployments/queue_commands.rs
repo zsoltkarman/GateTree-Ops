@@ -9,23 +9,51 @@ use super::{
 };
 
 #[tauri::command]
-pub async fn get_deployment_queue(app: tauri::AppHandle, include_logs: Option<bool>) -> Result<QueueSnapshot, String> {
+pub async fn get_deployment_queue(
+    app: tauri::AppHandle,
+    include_logs: Option<bool>,
+) -> Result<QueueSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<WorkspaceState>();
         QueueService::synchronize_agent(&state).map_err(|error| error.to_string())?;
-        if include_logs.unwrap_or(true) { QueueService::snapshot(&state) } else { QueueService::summary_snapshot(&state) }.map_err(|error| error.to_string())
-    }).await.map_err(|error| error.to_string())?
+        if include_logs.unwrap_or(true) {
+            QueueService::snapshot(&state)
+        } else {
+            QueueService::summary_snapshot(&state)
+        }
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub async fn get_deployment_queue_log(app: tauri::AppHandle, plan_id: String, job_id: Option<String>, offset: usize, hash: Option<String>) -> Result<super::queue_model::QueueLogChunk, String> {
+pub async fn get_deployment_queue_log(
+    app: tauri::AppHandle,
+    plan_id: String,
+    job_id: Option<String>,
+    offset: usize,
+    hash: Option<String>,
+) -> Result<super::queue_model::QueueLogChunk, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        QueueService::log_chunk(&app.state::<WorkspaceState>(), &plan_id, job_id.as_deref(), offset, hash.as_deref()).map_err(|error| error.to_string())
-    }).await.map_err(|error| error.to_string())?
+        QueueService::log_chunk(
+            &app.state::<WorkspaceState>(),
+            &plan_id,
+            job_id.as_deref(),
+            offset,
+            hash.as_deref(),
+        )
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn get_completed_deployment_plan_copy(state: State<'_, WorkspaceState>, id: String) -> Result<serde_json::Value, String> {
+pub fn get_completed_deployment_plan_copy(
+    state: State<'_, WorkspaceState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
     QueueService::completed_plan_copy(&state, &id).map_err(|error| error.to_string())
 }
 
@@ -38,7 +66,8 @@ pub fn create_deployment_plan(
     let created_plan_id = match task_item_id.as_deref() {
         Some(item_id) => QueueService::create_for_task(&state, definition, Some(item_id)),
         None => QueueService::create(&state, definition),
-    }.map_err(|error| error.to_string())?;
+    }
+    .map_err(|error| error.to_string())?;
     let queue = QueueService::snapshot(&state).map_err(|error| error.to_string())?;
     Ok(CreatedQueueSnapshot {
         queue,
@@ -47,10 +76,19 @@ pub fn create_deployment_plan(
 }
 
 #[tauri::command]
-pub fn create_deployment_plan_batch(state: State<'_, WorkspaceState>, group_id: String, group_name: String, definitions: Vec<String>) -> Result<super::queue_model::CreatedBatchSnapshot, String> {
-    let ids = QueueService::create_batch(&state,&group_id,&group_name,definitions).map_err(|e|e.to_string())?;
-    let queue = QueueService::summary_snapshot(&state).map_err(|e|e.to_string())?;
-    Ok(super::queue_model::CreatedBatchSnapshot { queue, created_plan_ids: ids })
+pub fn create_deployment_plan_batch(
+    state: State<'_, WorkspaceState>,
+    group_id: String,
+    group_name: String,
+    definitions: Vec<String>,
+) -> Result<super::queue_model::CreatedBatchSnapshot, String> {
+    let ids = QueueService::create_batch(&state, &group_id, &group_name, definitions)
+        .map_err(|e| e.to_string())?;
+    let queue = QueueService::summary_snapshot(&state).map_err(|e| e.to_string())?;
+    Ok(super::queue_model::CreatedBatchSnapshot {
+        queue,
+        created_plan_ids: ids,
+    })
 }
 
 #[tauri::command]
@@ -64,10 +102,13 @@ pub fn update_deployment_plan(
 }
 
 #[tauri::command]
-pub fn archive_deployment_plan(state: State<'_, WorkspaceState>, id: String) -> Result<QueueSnapshot, String> {
-    QueueService::synchronize_agent(&state).map_err(|error|error.to_string())?;
-    QueueService::archive(&state,&id).map_err(|error|error.to_string())?;
-    QueueService::summary_snapshot(&state).map_err(|error|error.to_string())
+pub fn archive_deployment_plan(
+    state: State<'_, WorkspaceState>,
+    id: String,
+) -> Result<QueueSnapshot, String> {
+    QueueService::synchronize_agent(&state).map_err(|error| error.to_string())?;
+    QueueService::archive(&state, &id).map_err(|error| error.to_string())?;
+    QueueService::summary_snapshot(&state).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -90,25 +131,40 @@ pub fn control_deployment_queue_item(
     id: String,
     action: String,
 ) -> Result<QueueSnapshot, String> {
-    QueueService::require_unarchived(&state, &id, item_type == "job").map_err(|error|error.to_string())?;
+    QueueService::require_unarchived(&state, &id, item_type == "job")
+        .map_err(|error| error.to_string())?;
     if item_type == "plan" && matches!(action.as_str(), "approve_all" | "revoke_approve_all") {
         let enabled = action == "approve_all";
         let status = agent_ipc::status().map_err(|error| error.to_string())?;
         if status.running {
             let snapshot = QueueService::snapshot(&state).map_err(|error| error.to_string())?;
-            let plan = snapshot.plans.iter().find(|plan| plan.id == id)
+            let plan = snapshot
+                .plans
+                .iter()
+                .find(|plan| plan.id == id)
                 .ok_or("Queue Plan does not exist.")?;
             let sets = agent_ipc::list_job_sets().map_err(|error| error.to_string())?;
-            if sets.iter().any(|set| set.id == id && set.jobs.first().is_some_and(|job| plan.jobs.iter().any(|current| current.id == job.id))) {
-                let updated = agent_ipc::set_approve_all(id, enabled).map_err(|error| error.to_string())?;
-                QueueService::synchronize_job_sets(&state, &[updated]).map_err(|error| error.to_string())?;
+            if sets.iter().any(|set| {
+                set.id == id
+                    && set
+                        .jobs
+                        .first()
+                        .is_some_and(|job| plan.jobs.iter().any(|current| current.id == job.id))
+            }) {
+                let updated =
+                    agent_ipc::set_approve_all(id, enabled).map_err(|error| error.to_string())?;
+                QueueService::synchronize_job_sets(&state, &[updated])
+                    .map_err(|error| error.to_string())?;
                 return QueueService::snapshot(&state).map_err(|error| error.to_string());
             }
         }
         QueueService::set_approve_all(&state, &id, enabled).map_err(|error| error.to_string())?;
         return QueueService::snapshot(&state).map_err(|error| error.to_string());
     }
-    let keepass_password = if matches!(action.as_str(), "start" | "restart" | "retry_unconfirmed_report" | "recheck_olam") {
+    let keepass_password = if matches!(
+        action.as_str(),
+        "start" | "restart" | "retry_unconfirmed_report" | "recheck_olam"
+    ) {
         let status = agent_ipc::status().map_err(|error| error.to_string())?;
         crate::modules::vaults::session_keepass_password(
             &state,
@@ -117,7 +173,11 @@ pub fn control_deployment_queue_item(
     } else {
         None
     };
-    if matches!(action.as_str(), "start" | "restart" | "retry_unconfirmed_report" | "recheck_olam") && keepass_password.is_none() {
+    if matches!(
+        action.as_str(),
+        "start" | "restart" | "retry_unconfirmed_report" | "recheck_olam"
+    ) && keepass_password.is_none()
+    {
         return Err("Unlock KeePass for the current Agent session first.".into());
     }
     if item_type == "plan" {
@@ -179,7 +239,12 @@ pub fn control_deployment_queue_item(
         QueueService::control(&state, "job", &id, &action).map_err(|error| error.to_string())?;
         return QueueService::snapshot(&state).map_err(|error| error.to_string());
     }
-    if item_type == "job" && matches!(action.as_str(), "start" | "restart" | "stop" | "retry_unconfirmed_report" | "recheck_olam") {
+    if item_type == "job"
+        && matches!(
+            action.as_str(),
+            "start" | "restart" | "stop" | "retry_unconfirmed_report" | "recheck_olam"
+        )
+    {
         let snapshot = QueueService::snapshot(&state).map_err(|error| error.to_string())?;
         let plan = snapshot
             .plans
@@ -195,15 +260,28 @@ pub fn control_deployment_queue_item(
                 keepass_password.as_deref().map(String::as_str),
             )
             .map_err(|error| error.to_string())?;
-            let query_updates = submission.jobs.into_iter().filter(|job| job.driver == "thanos")
-                .filter_map(|job| job.payload.map(|payload| agent_ipc::ThanosQueryUpdate { job_id:job.id, payload })).collect();
+            let query_updates = submission
+                .jobs
+                .into_iter()
+                .filter(|job| job.driver == "thanos")
+                .filter_map(|job| {
+                    job.payload.map(|payload| agent_ipc::ThanosQueryUpdate {
+                        job_id: job.id,
+                        payload,
+                    })
+                })
+                .collect();
             if action == "recheck_olam" {
                 agent_ipc::recheck_olam_job(id.clone(), submission.credentials)
                     .map_err(|error| error.to_string())?;
             } else {
                 agent_ipc::retry_job_with_thanos_queries(
-                    id.clone(), submission.credentials, action == "retry_unconfirmed_report", query_updates,
-                ).map_err(|error| error.to_string())?;
+                    id.clone(),
+                    submission.credentials,
+                    action == "retry_unconfirmed_report",
+                    query_updates,
+                )
+                .map_err(|error| error.to_string())?;
             }
         }
         QueueService::synchronize_agent(&state).map_err(|error| error.to_string())?;

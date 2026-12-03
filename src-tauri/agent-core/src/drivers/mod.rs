@@ -28,7 +28,14 @@ pub fn execute(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<DriverOutcome, String> {
     match (job.driver.as_str(), job.action.as_str()) {
-        ("thanos", "query") => thanos::execute(process_definition, job, credentials, on_output, is_cancelled).map(DriverOutcome::Completed),
+        ("thanos", "query") => thanos::execute(
+            process_definition,
+            job,
+            credentials,
+            on_output,
+            is_cancelled,
+        )
+        .map(DriverOutcome::Completed),
         ("jira", "validate") => {
             jira::validate(process_definition, job, credentials).map(DriverOutcome::Completed)
         }

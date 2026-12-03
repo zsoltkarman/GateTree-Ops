@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension};
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 33;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 35;
 
 pub fn run_migrations(connection: &mut Connection) -> rusqlite::Result<()> {
     let transaction = connection.transaction()?;
@@ -640,23 +640,80 @@ pub fn run_migrations(connection: &mut Connection) -> rusqlite::Result<()> {
         )?;
         // Configuration prepared by an older GUI is activated atomically with
         // the schema upgrade; no running Plan or Agent payload is rewritten.
-        let pending: Option<String> = transaction.query_row(
-            "SELECT value FROM workspace_metadata WHERE key='deployment_pending_query_sets'",
-            [], |row| row.get(0),
-        ).optional()?;
+        let pending: Option<String> = transaction
+            .query_row(
+                "SELECT value FROM workspace_metadata WHERE key='deployment_pending_query_sets'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
         if let Some(pending) = pending {
             let sets: Vec<serde_json::Value> = serde_json::from_str(&pending)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             for set in sets {
-                let field = |key: &str| set[key].as_str().filter(|v| !v.is_empty())
-                    .ok_or_else(|| rusqlite::Error::InvalidParameterName(format!("Pending Query Set is missing {key}.")));
+                let field = |key: &str| {
+                    set[key].as_str().filter(|v| !v.is_empty()).ok_or_else(|| {
+                        rusqlite::Error::InvalidParameterName(format!(
+                            "Pending Query Set is missing {key}."
+                        ))
+                    })
+                };
                 transaction.execute(
                     "INSERT INTO deployment_validation_query_sets(id,name,definition_json,revision) VALUES(?1,?2,?3,?4)",
                     rusqlite::params![field("id")?,field("name")?,set.to_string(),set["revision"].as_i64().unwrap_or(1)],
                 )?;
             }
-            transaction.execute("DELETE FROM workspace_metadata WHERE key='deployment_pending_query_sets'",[])?;
+            transaction.execute(
+                "DELETE FROM workspace_metadata WHERE key='deployment_pending_query_sets'",
+                [],
+            )?;
         }
+    }
+
+    if current_version < 34 {
+        transaction.execute_batch(
+            r#"INSERT OR IGNORE INTO deployment_validation_queries(id,name,role,query)
+               VALUES(
+                 'builtin-storage-collector',
+                 'storage_collector',
+                 '',
+                 'orasys_storage_collector{group="orasys",instance=~"${DEPLOY_HOST_REGEX}",job="StorageCollector",region="${DEPLOY_REGION}",service="orasys-storage-collector",version="${DEPLOY_IMAGE_VERSION}"}'
+               );
+               INSERT INTO schema_migrations(version) VALUES (34);"#,
+        )?;
+    }
+
+    if current_version < 35 {
+        let preset: serde_json::Value = serde_json::from_str(include_str!(
+            "../modules/deployments/presets/kafka-upgrade-health.json"
+        ))
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let leader_query = preset["queries"]
+            .as_array()
+            .and_then(|queries| {
+                queries.iter().find(|query| {
+                    query["id"].as_str() == Some("0694fd40-bcf2-5fcc-9fb5-a1a83cff754a")
+                })
+            })
+            .ok_or_else(|| {
+                rusqlite::Error::InvalidParameterName(
+                    "Kafka leader-count preset query is missing.".into(),
+                )
+            })?;
+        transaction.execute(
+            r#"UPDATE deployment_validation_queries
+               SET query=?2, revision=revision+1, updated_at=CURRENT_TIMESTAMP
+               WHERE id=?1 AND query LIKE '%instance=~"kafka1[.].*"%'"#,
+            rusqlite::params![
+                "0694fd40-bcf2-5fcc-9fb5-a1a83cff754a",
+                leader_query["query"].as_str().ok_or_else(|| {
+                    rusqlite::Error::InvalidParameterName(
+                        "Kafka leader-count preset query text is missing.".into(),
+                    )
+                })?
+            ],
+        )?;
+        transaction.execute("INSERT INTO schema_migrations(version) VALUES (35)", [])?;
     }
 
     transaction.execute(
@@ -677,15 +734,56 @@ mod tests {
         db.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations VALUES(32);
             CREATE TABLE workspace_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE deployment_plans(id TEXT PRIMARY KEY,definition_yaml TEXT);
+            CREATE TABLE deployment_validation_queries (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                role TEXT NOT NULL,
+                query TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             INSERT INTO deployment_plans VALUES('existing','frozen original plan');").unwrap();
-        let preset: serde_json::Value = serde_json::from_str(include_str!("../modules/deployments/presets/kafka-upgrade-health.json")).unwrap();
-        db.execute("INSERT INTO workspace_metadata VALUES('deployment_pending_query_sets',?1)",[preset["querySets"].to_string()]).unwrap();
+        let preset: serde_json::Value = serde_json::from_str(include_str!(
+            "../modules/deployments/presets/kafka-upgrade-health.json"
+        ))
+        .unwrap();
+        db.execute(
+            "INSERT INTO workspace_metadata VALUES('deployment_pending_query_sets',?1)",
+            [preset["querySets"].to_string()],
+        )
+        .unwrap();
         run_migrations(&mut db).unwrap();
         run_migrations(&mut db).unwrap();
-        let set: String = db.query_row("SELECT definition_json FROM deployment_validation_query_sets",[],|row|row.get(0)).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&set).unwrap(),preset["querySets"][0]);
-        assert_eq!(db.query_row("SELECT COUNT(*) FROM workspace_metadata WHERE key='deployment_pending_query_sets'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
-        assert_eq!(db.query_row("SELECT definition_yaml FROM deployment_plans WHERE id='existing'",[],|r|r.get::<_,String>(0)).unwrap(),"frozen original plan");
+        let set: String = db
+            .query_row(
+                "SELECT definition_json FROM deployment_validation_query_sets",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&set).unwrap(),
+            preset["querySets"][0]
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM workspace_metadata WHERE key='deployment_pending_query_sets'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT definition_yaml FROM deployment_plans WHERE id='existing'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "frozen original plan"
+        );
     }
 
     #[test]
@@ -698,10 +796,123 @@ mod tests {
         run_migrations(&mut db).unwrap();
         db.execute("INSERT INTO deployment_validation_queries(id,name,role,query) VALUES('query','Example','exporter','vector(1)')",[]).unwrap();
         run_migrations(&mut db).unwrap();
-        let plan: String = db.query_row("SELECT definition_yaml FROM deployment_plans WHERE id='existing'",[],|row|row.get(0)).unwrap();
-        assert_eq!(plan,"original frozen plan");
-        let count: i64 = db.query_row("SELECT COUNT(*) FROM deployment_validation_queries",[],|row|row.get(0)).unwrap();
-        assert_eq!(count,1);
+        let plan: String = db
+            .query_row(
+                "SELECT definition_yaml FROM deployment_plans WHERE id='existing'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(plan, "original frozen plan");
+        let count: i64 = db.query_row("SELECT COUNT(*) FROM deployment_validation_queries WHERE id='query' AND query='vector(1)'",[],|row|row.get(0)).unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn version_34_adds_storage_collector_query_without_overwriting_an_existing_one() {
+        fn version_33_database() -> Connection {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations VALUES(33);
+                CREATE TABLE workspace_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE deployment_validation_queries (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    role TEXT NOT NULL,
+                    query TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );").unwrap();
+            db
+        }
+
+        let mut db = version_33_database();
+        run_migrations(&mut db).unwrap();
+        let query: String = db
+            .query_row(
+                "SELECT query FROM deployment_validation_queries WHERE name='storage_collector'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(query.contains("orasys_storage_collector"));
+        assert!(query.contains("${DEPLOY_HOST_REGEX}"));
+        assert!(query.contains("${DEPLOY_REGION}"));
+        assert!(query.contains("${DEPLOY_IMAGE_VERSION}"));
+        assert!(!query.contains("${EXPECTED_VERSION}"));
+
+        let mut existing = version_33_database();
+        existing.execute(
+            "INSERT INTO deployment_validation_queries(id,name,role,query) VALUES('custom','STORAGE_COLLECTOR','','custom_query')",
+            [],
+        ).unwrap();
+        run_migrations(&mut existing).unwrap();
+        let preserved: String = existing
+            .query_row(
+                "SELECT query FROM deployment_validation_queries WHERE name='storage_collector'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved, "custom_query");
+    }
+
+    #[test]
+    fn version_35_replaces_only_the_legacy_hostname_dependent_kafka_query() {
+        fn version_34_database(query: &str) -> Connection {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(
+                "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_migrations VALUES(34);
+                 CREATE TABLE workspace_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                 CREATE TABLE deployment_validation_queries (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    role TEXT NOT NULL,
+                    query TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO deployment_validation_queries(id,name,role,query) VALUES(?1,'Leader count','','')",
+                ["0694fd40-bcf2-5fcc-9fb5-a1a83cff754a"],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE deployment_validation_queries SET query=?1 WHERE id=?2",
+                rusqlite::params![query, "0694fd40-bcf2-5fcc-9fb5-a1a83cff754a"],
+            )
+            .unwrap();
+            db
+        }
+
+        let mut legacy = version_34_database(
+            r#"metric{instance=~"kafka1[.].*"} * timestamp(metric{instance=~"kafka1[.].*"})"#,
+        );
+        run_migrations(&mut legacy).unwrap();
+        let migrated: String = legacy
+            .query_row(
+                "SELECT query FROM deployment_validation_queries",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(migrated.contains("clamp_max("));
+        assert!(!migrated.contains("kafka1[.].*"));
+
+        let mut customized = version_34_database("custom_query_with_timestamp(metric)");
+        run_migrations(&mut customized).unwrap();
+        let preserved: String = customized
+            .query_row(
+                "SELECT query FROM deployment_validation_queries",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved, "custom_query_with_timestamp(metric)");
     }
 
     #[test]

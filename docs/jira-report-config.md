@@ -45,8 +45,7 @@ automatic attachment.
   "action": "update",
   "report": {
     "scope": "plan",
-    "comment_template": "Plan #{{plan_number}}: {{plan_name}}\n\n{{deployments}}",
-    "deployment_template": "Role: {{role}} | Target: {{target}} / {{ip}} | Datetime: {{datetime}} | Status: {{status}} | Job: {{job_id}}",
+    "comment_template": "✅ Deployment completed — Plan #{{plan_number}}\n\nService: {{service}}\nVersion: {{version}}\nEnvironment: {{environment}}\nResult: {{deployment_result}}\nRegions: {{regions}}\nDeployment: {{deployment_method}}\nFailed jobs: {{failed_count}}",
     "attachments": [
       {
         "source": "plan_log",
@@ -76,7 +75,15 @@ requires a filename template ending in `.zip`.
 | `{{issue}}` | Jira issue key (CX request number when used in a CX report) |
 | `{{request}}` | CX request number; empty for Jira |
 | `{{plan_name}}`, `{{plan_number}}` | Plan identity |
-| `{{role}}` | Deployment payload `playbook_name` |
+| `{{role}}` | Deployment payload `playbook_name`; distinct roles for Plan scope |
+| `{{service}}` | Human-readable role name, for example `Generic Decorator` |
+| `{{version}}` | Validated deployment `IMAGE_VERSION`; distinct versions for Plan scope |
+| `{{environment}}` | Deployment payload `ENVIRONMENT` |
+| `{{regions}}`, `{{region_count}}` | Sorted region list and region count for Plan scope |
+| `{{host_count}}`, `{{deployment_count}}` | Successful host and deployment-job counts for Plan scope |
+| `{{deployment_result}}` | Compact successful/total host result for Plan scope |
+| `{{deployment_method}}` | `OLAM` or `Container` |
+| `{{failed_count}}` | Failed deployment-job count for Plan scope |
 | `{{target}}` | Selected target FQDN/hostname |
 | `{{ip}}` | `Ansible ssh host` from validation output, empty if unavailable |
 | `{{datetime}}` | Recorded deployment completion time in UTC; `unknown` for older jobs without a timestamp |

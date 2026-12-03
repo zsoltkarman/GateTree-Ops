@@ -89,17 +89,22 @@ pub fn update(
             let response = match request
                 .bearer_auth(&credential.password)
                 .header("Accept", "application/json")
-                .send() {
-                    Ok(response) => response,
-                    Err(error) if error.is_connect() => {
-                        // DNS, TLS handshake, or TCP connection failed before an HTTP upload.
-                        checkpoint(&key, "retryable")?;
-                        return Err(format!("Jira connection failed before sending the report: {error}. Retry after restoring connectivity."));
-                    }
-                    Err(error) => return Err(format!(
+                .send()
+            {
+                Ok(response) => response,
+                Err(error) if error.is_connect() => {
+                    // DNS, TLS handshake, or TCP connection failed before an HTTP upload.
+                    checkpoint(&key, "retryable")?;
+                    return Err(format!(
+                        "Jira connection failed before sending the report: {error}. Retry after restoring connectivity."
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
                         "Jira update result is unconfirmed: {error}. Check the issue before retrying."
-                    )),
-                };
+                    ));
+                }
+            };
             let status = response.status();
             if !status.is_success() {
                 // A rejected HTTP request can be retried after the cause is corrected.
@@ -362,9 +367,17 @@ pub(super) mod tests {
         drop(listener);
         let (set, mut job, creds) = context(&url, report());
         let progress = RefCell::new(BTreeMap::new());
-        let error = update(&set, &job, &creds, &|k, v| {
-            progress.borrow_mut().insert(k.to_string(), v.to_string()); Ok(())
-        }, &|_| {}).unwrap_err();
+        let error = update(
+            &set,
+            &job,
+            &creds,
+            &|k, v| {
+                progress.borrow_mut().insert(k.to_string(), v.to_string());
+                Ok(())
+            },
+            &|_| {},
+        )
+        .unwrap_err();
         assert!(error.contains("before sending"));
         assert_eq!(progress.borrow()["deploy-0:attachment:0"], "retryable");
         job.report_progress = progress.borrow().clone();
@@ -379,15 +392,30 @@ pub(super) mod tests {
             let (url, server) = mock(vec![(status, json!({"error":"unavailable"}))]);
             let (set, mut job, creds) = context(&url, report());
             let progress = RefCell::new(BTreeMap::new());
-            let error = update(&set, &job, &creds, &|k,v| {
-                progress.borrow_mut().insert(k.to_string(),v.to_string()); Ok(())
-            }, &|_| {}).unwrap_err();
+            let error = update(
+                &set,
+                &job,
+                &creds,
+                &|k, v| {
+                    progress.borrow_mut().insert(k.to_string(), v.to_string());
+                    Ok(())
+                },
+                &|_| {},
+            )
+            .unwrap_err();
             assert!(error.contains("unconfirmed"));
-            assert_eq!(server.join().unwrap().len(),1);
+            assert_eq!(server.join().unwrap().len(), 1);
             assert_eq!(progress.borrow()["deploy-0:attachment:0"], "sending");
             job.report_progress = progress.borrow().clone();
             // The mock is closed: normal Retry must stop at the checkpoint, without a POST.
-            let error = update(&set, &job, &creds, &|_,_| panic!("must not resend"), &|_| {}).unwrap_err();
+            let error = update(
+                &set,
+                &job,
+                &creds,
+                &|_, _| panic!("must not resend"),
+                &|_| {},
+            )
+            .unwrap_err();
             assert!(error.contains("unconfirmed"));
         }
     }
@@ -405,29 +433,63 @@ pub(super) mod tests {
             ("deploy-2:attachment:0".into(), "sending".into()),
         ]);
         let before = serde_json::to_value(&set.jobs[..3]).unwrap();
-        let path = std::env::temp_dir().join(format!("gatetree-jira-recover-{}.json", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!(
+            "gatetree-jira-recover-{}.json",
+            uuid::Uuid::new_v4()
+        ));
         let mut manager = crate::JobSetManager::load(path.clone()).unwrap();
         manager.job_sets.push(set);
         // Failed authorization must not erase uncertainty.
-        assert!(manager.retry_unconfirmed_jira_report("update", vec![]).is_err());
-        assert_eq!(manager.job_sets[0].jobs[3].report_progress["deploy-2:attachment:0"], "sending");
-        assert!(manager.retry_unconfirmed_jira_report("deploy-0", creds.clone()).is_err());
-        let recovered = manager.retry_unconfirmed_jira_report("update", creds.clone()).unwrap();
+        assert!(
+            manager
+                .retry_unconfirmed_jira_report("update", vec![])
+                .is_err()
+        );
+        assert_eq!(
+            manager.job_sets[0].jobs[3].report_progress["deploy-2:attachment:0"],
+            "sending"
+        );
+        assert!(
+            manager
+                .retry_unconfirmed_jira_report("deploy-0", creds.clone())
+                .is_err()
+        );
+        let recovered = manager
+            .retry_unconfirmed_jira_report("update", creds.clone())
+            .unwrap();
         assert_eq!(serde_json::to_value(&recovered.jobs[..3]).unwrap(), before);
         let job = &recovered.jobs[3];
         assert_eq!(job.report_progress["deploy-0:attachment:0"], "a1");
         assert_eq!(job.report_progress["deploy-0:comment"], "c1");
         assert_eq!(job.report_progress["deploy-2:attachment:0"], "retryable");
         let progress = RefCell::new(job.report_progress.clone());
-        update(&recovered, job, &creds, &|k,v| {
-            progress.borrow_mut().insert(k.to_string(),v.to_string()); Ok(())
-        }, &|_| {}).unwrap();
+        update(
+            &recovered,
+            job,
+            &creds,
+            &|k, v| {
+                progress.borrow_mut().insert(k.to_string(), v.to_string());
+                Ok(())
+            },
+            &|_| {},
+        )
+        .unwrap();
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 2, "confirmed remote operations must not be resent");
+        assert_eq!(
+            requests.len(),
+            2,
+            "confirmed remote operations must not be resent"
+        );
         assert!(requests[0].1.contains("host-2"));
         assert!(!requests[0].1.contains("host-0"));
-        assert!(progress.borrow().values().all(|v| v != "sending" && v != "retryable"));
-        let saved: Vec<AgentJobSetStatus> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(
+            progress
+                .borrow()
+                .values()
+                .all(|v| v != "sending" && v != "retryable")
+        );
+        let saved: Vec<AgentJobSetStatus> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved[0].jobs[3].report_progress, job.report_progress);
         std::fs::remove_file(path).unwrap();
     }

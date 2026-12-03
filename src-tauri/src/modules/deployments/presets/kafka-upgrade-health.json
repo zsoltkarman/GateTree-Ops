@@ -74,9 +74,9 @@
     },
     {
       "id": "0694fd40-bcf2-5fcc-9fb5-a1a83cff754a",
-      "name": "Kafka health / Leader count per broker (Kafka1,2,3)",
-      "query": "((kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\",instance=~\"kafka1[.].*\"} == bool scalar(count(kafka_topic_partition_leader{region=\"${DEPLOY_REGION}\",job=\"KafkaExporter\"} == 1) or vector(0))) * (time() - timestamp(kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\",instance=~\"kafka1[.].*\"}) < bool 120)) or ((kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\",instance=~\"kafka2[.].*\"} == bool scalar(count(kafka_topic_partition_leader{region=\"${DEPLOY_REGION}\",job=\"KafkaExporter\"} == 2) or vector(0))) * (time() - timestamp(kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\",instance=~\"kafka2[.].*\"}) < bool 120)) or ((kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\",instance=~\"kafka3[.].*\"} == bool scalar(count(kafka_topic_partition_leader{region=\"${DEPLOY_REGION}\",job=\"KafkaExporter\"} == 3) or vector(0))) * (time() - timestamp(kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\",instance=~\"kafka3[.].*\"}) < bool 120))",
-      "revision": 1
+      "name": "Kafka health / Leader count per broker",
+      "query": "clamp_max((kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\"} == bool scalar(count(kafka_topic_partition_leader{region=\"${DEPLOY_REGION}\",job=\"KafkaExporter\"} == 1) or vector(0))) + (kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\"} == bool scalar(count(kafka_topic_partition_leader{region=\"${DEPLOY_REGION}\",job=\"KafkaExporter\"} == 2) or vector(0))) + (kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\"} == bool scalar(count(kafka_topic_partition_leader{region=\"${DEPLOY_REGION}\",job=\"KafkaExporter\"} == 3) or vector(0))), 1) * (time() - timestamp(kafka_server_replicamanager_leadercount{region=\"${DEPLOY_REGION}\",job=\"KafkaJVMExporter\"}) < bool 120)",
+      "revision": 2
     },
     {
       "id": "25e190d0-2ab1-55ce-833c-2760aa98629f",

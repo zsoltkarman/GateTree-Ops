@@ -1,4 +1,4 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,7 +59,10 @@ pub struct CreatedQueueSnapshot {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct QueuePlanGroup { pub id: String, pub name: String }
+pub struct QueuePlanGroup {
+    pub id: String,
+    pub name: String,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

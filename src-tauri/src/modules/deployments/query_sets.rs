@@ -151,19 +151,27 @@ mod tests {
     use serde_json::json;
     #[test]
     fn kafka_preset_references_valid_saved_queries_with_complete_gate_policy() {
-        let preset: serde_json::Value = serde_json::from_str(include_str!("presets/kafka-upgrade-health.json")).unwrap();
-        let queries: Vec<super::super::validation_queries::ValidationQuery> = serde_json::from_value(preset["queries"].clone()).unwrap();
+        let preset: serde_json::Value =
+            serde_json::from_str(include_str!("presets/kafka-upgrade-health.json")).unwrap();
+        let queries: Vec<super::super::validation_queries::ValidationQuery> =
+            serde_json::from_value(preset["queries"].clone()).unwrap();
         let set: QuerySet = serde_json::from_value(preset["querySets"][0].clone()).unwrap();
         set.validate().unwrap();
-        assert_eq!(queries.len(),18); assert_eq!(set.items.len(),18);
+        assert_eq!(queries.len(), 18);
+        assert_eq!(set.items.len(), 18);
         for item in &set.items {
             let query = queries.iter().find(|q| q.id == item.query_id).unwrap();
-            validate_item(item,&query.query).unwrap();
+            validate_item(item, &query.query).unwrap();
             assert!(query.query.contains("timestamp("));
         }
-        assert_eq!(set.items.iter().filter(|item|item.scope=="node").count(),1);
-        assert_eq!(set.stable_samples,3); assert_eq!(set.interval_seconds,30);
-        assert_eq!(set.timeout_seconds,1200); assert_eq!(set.max_age_seconds,120);
+        assert_eq!(
+            set.items.iter().filter(|item| item.scope == "node").count(),
+            1
+        );
+        assert_eq!(set.stable_samples, 3);
+        assert_eq!(set.interval_seconds, 30);
+        assert_eq!(set.timeout_seconds, 1200);
+        assert_eq!(set.max_age_seconds, 120);
     }
 
     #[test]

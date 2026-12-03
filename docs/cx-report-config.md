@@ -12,8 +12,7 @@ produce one summary comment and one combined ZIP log attachment.
   "requester": "operator@example.test",
   "report": {
     "scope": "plan",
-    "comment_template": "Plan #{{plan_number}}: {{plan_name}}\n\n{{deployments}}",
-    "deployment_template": "{{role}} · {{step}} · {{target}} / {{ip}} · {{status}} · Job #{{job_id}} · {{datetime}}",
+    "comment_template": "✅ Deployment completed — Plan #{{plan_number}}\n\nService: {{service}}\nVersion: {{version}}\nEnvironment: {{environment}}\nResult: {{deployment_result}}\nRegions: {{regions}}\nDeployment: {{deployment_method}}\nFailed jobs: {{failed_count}}",
     "attachments": [
       {
         "source": "plan_log",

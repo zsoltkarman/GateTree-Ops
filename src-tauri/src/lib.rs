@@ -4,37 +4,46 @@ mod platform;
 mod storage;
 
 use modules::agent::{
-    agent_status, connect_agent_deployment_ssh, connect_agent_ssh_connection, connect_agent_ssh_with_keepass,
-    delete_agent_activity, disconnect_agent_ssh_session, focus_url_activity,
-    forget_agent_ssh_host_key, inspect_agent_ssh_host_key, kill_agent, list_agent_activity,
-    list_agent_job_sets, list_agent_ssh_sessions, open_url_connection, read_agent_ssh_terminal,
-    resize_agent_ssh_terminal, scan_agent_ssh_host_key, start_agent, stop_agent,
-    trust_agent_ssh_host_key, write_agent_ssh_terminal,
+    agent_status, connect_agent_deployment_ssh, connect_agent_ssh_connection,
+    connect_agent_ssh_with_keepass, delete_agent_activity, disconnect_agent_ssh_session,
+    focus_url_activity, forget_agent_ssh_host_key, inspect_agent_ssh_host_key, kill_agent,
+    list_agent_activity, list_agent_job_sets, list_agent_ssh_sessions, open_url_connection,
+    read_agent_ssh_terminal, resize_agent_ssh_terminal, scan_agent_ssh_host_key, start_agent,
+    stop_agent, trust_agent_ssh_host_key, write_agent_ssh_terminal,
 };
 use modules::ai_skills::{
     create_ai_skill_library, delete_ai_skill_library, get_ai_skills, read_ai_skill,
     refresh_ai_skills, run_ai_skill, update_ai_skill_library,
 };
 use modules::backup::{export_backup, import_backup};
-use modules::image_hub::{get_image_hub_security_report, get_image_hub_ansible_images, get_image_hub, save_image_hub_folder, save_image_hub_repository,
-    delete_image_hub_folder, delete_image_hub_repository, save_image_hub_project,
-    delete_image_hub_project, sync_image_hub_project, sync_image_hub_inventory, open_image_hub_report, refresh_image_hub_artifacts,
-    save_image_hub_config, import_image_hub_config, save_image_hub_config_entry, delete_image_hub_config_entry};
 use modules::connections::{
     create_connection_folder, create_connection_item, delete_connection_folder,
     list_connection_folders, list_connection_items, list_quick_launch_items,
     move_connection_folder, move_connection_item, pin_quick_launch_item, remove_quick_launch_item,
     rename_connection_folder, rename_quick_launch_item, reorder_quick_launch_items,
-    resolve_connection_account, set_connection_folder_credentials, update_connection_item, set_connection_ssh_tunnels,
+    resolve_connection_account, set_connection_folder_credentials, set_connection_ssh_tunnels,
+    update_connection_item,
 };
 use modules::deployments::{
-    get_deployment_tasks, save_deployment_task, link_deployment_task_plan, delete_deployment_task,
-    control_deployment_queue_item, get_completed_deployment_plan_copy, create_deployment_plan, create_deployment_plan_batch, delete_deployment_config_resource,
-    archive_deployment_plan, delete_deployment_plan, duplicate_deployment_config_resource, get_deployment_config,
-    get_deployment_config_bundle, get_deployment_queue, get_deployment_queue_log, get_local_ansible_settings,
-    get_local_deployment_inventory, get_local_deployment_roles, set_local_ansible_folder, restore_deployment_config_resource,
-    restore_deployment_credentials, save_deployment_config_resource, update_deployment_plan,
-    validate_deployment_config_resource, save_deployment_validation_query, delete_deployment_validation_query, save_deployment_query_set, delete_deployment_query_set,
+    archive_deployment_plan, control_deployment_queue_item, create_deployment_plan,
+    create_deployment_plan_batch, delete_deployment_config_resource, delete_deployment_plan,
+    delete_deployment_query_set, delete_deployment_task, delete_deployment_validation_query,
+    duplicate_deployment_config_resource, get_completed_deployment_plan_copy,
+    get_deployment_config, get_deployment_config_bundle, get_deployment_queue,
+    get_deployment_queue_log, get_deployment_tasks, get_local_ansible_settings,
+    get_local_deployment_inventory, get_local_deployment_roles, link_deployment_task_plan,
+    restore_deployment_config_resource, restore_deployment_credentials,
+    save_deployment_config_resource, save_deployment_query_set, save_deployment_task,
+    save_deployment_validation_query, set_local_ansible_folder, update_deployment_plan,
+    validate_deployment_config_resource,
+};
+use modules::image_hub::{
+    delete_image_hub_config_entry, delete_image_hub_folder, delete_image_hub_project,
+    delete_image_hub_repository, get_image_hub, get_image_hub_ansible_images,
+    get_image_hub_security_report, import_image_hub_config, open_image_hub_report,
+    refresh_image_hub_artifacts, save_image_hub_config, save_image_hub_config_entry,
+    save_image_hub_folder, save_image_hub_project, save_image_hub_repository,
+    sync_image_hub_inventory, sync_image_hub_project,
 };
 use modules::local_terminal::{
     LocalTerminals, close_local_terminal, open_local_terminal, read_local_terminal,

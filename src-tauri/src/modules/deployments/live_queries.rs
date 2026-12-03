@@ -94,7 +94,9 @@ fn current_payload(
 
 fn refresh_payload(payload: &mut Value, queries: &[validation_queries::ValidationQuery]) {
     if let Some(items) = payload.get_mut("checks").and_then(Value::as_array_mut) {
-        for item in items { refresh_payload(item, queries); }
+        for item in items {
+            refresh_payload(item, queries);
+        }
         return;
     }
     let result = (|| -> Result<(), String> {
@@ -351,13 +353,23 @@ mod tests {
         let mut payload = json!({"checks":[
             {"validation_query_id":"java","query_context":{"host":"node1","region":"phx","expected_version":"25.0.5.1","preceding_deploy":true}},
             {"validation_query_id":"isr","query_context":{"host":null,"region":"phx","preceding_deploy":true}}],"stable_samples":3});
-        let queries = vec![saved("java",r#"jvm_info{instance=~"${DEPLOY_HOST_REGEX}",version="${EXPECTED_VERSION}"}"#), saved("isr",r#"isr{region="${DEPLOY_REGION}"}"#)];
-        refresh_payload(&mut payload,&queries);
+        let queries = vec![
+            saved(
+                "java",
+                r#"jvm_info{instance=~"${DEPLOY_HOST_REGEX}",version="${EXPECTED_VERSION}"}"#,
+            ),
+            saved("isr", r#"isr{region="${DEPLOY_REGION}"}"#),
+        ];
+        refresh_payload(&mut payload, &queries);
         assert!(payload["checks"][0]["query_error"].is_null());
-        assert_eq!(payload["checks"][1]["query"],r#"isr{region="phx"}"#);
-        assert_eq!(payload["stable_samples"],3);
-        refresh_payload(&mut payload,&queries[..1]);
-        assert!(payload["checks"][1]["query_error"].as_str().unwrap().contains("missing"));
+        assert_eq!(payload["checks"][1]["query"], r#"isr{region="phx"}"#);
+        assert_eq!(payload["stable_samples"], 3);
+        refresh_payload(&mut payload, &queries[..1]);
+        assert!(
+            payload["checks"][1]["query_error"]
+                .as_str()
+                .unwrap()
+                .contains("missing")
+        );
     }
-
 }

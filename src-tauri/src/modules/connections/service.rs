@@ -546,8 +546,9 @@ fn connection_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionIt
         authentication: row.get(8)?,
         credential_reference: row.get(9)?,
         ssh_transport: row.get(10)?,
-        local_tunnels: serde_json::from_str(&row.get::<_, String>(15)?).map_err(|e|
-            rusqlite::Error::FromSqlConversionFailure(15, rusqlite::types::Type::Text, Box::new(e)))?,
+        local_tunnels: serde_json::from_str(&row.get::<_, String>(15)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(15, rusqlite::types::Type::Text, Box::new(e))
+        })?,
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
         icon: row.get(13)?,

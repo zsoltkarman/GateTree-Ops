@@ -109,13 +109,32 @@ mod tests {
         assert_eq!(saved.revision, 1);
         // Existing workspace rows may still have legacy role metadata. It is
         // neither required for new queries nor exposed by the current API.
-        state.with_connection(|db| db.execute("UPDATE deployment_validation_queries SET role='legacy_role' WHERE id=?1",[&saved.id])).unwrap();
+        state
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE deployment_validation_queries SET role='legacy_role' WHERE id=?1",
+                    [&saved.id],
+                )
+            })
+            .unwrap();
         let snapshot = super::super::service::DeploymentsService::snapshot(&state).unwrap();
         let snapshot_json = serde_json::to_value(snapshot).unwrap();
-        assert_eq!(snapshot_json["validationQueries"][0]["query"], saved.query);
+        let snapshot_query = snapshot_json["validationQueries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|query| query["id"] == saved.id)
+            .unwrap();
+        assert_eq!(snapshot_query["query"], saved.query);
         let bundle = super::super::service::DeploymentsService::bundle(&state).unwrap();
         let bundle: serde_json::Value = serde_json::from_str(&bundle).unwrap();
-        assert!(bundle["validation_queries"][0].get("role").is_none());
+        let bundled_query = bundle["validation_queries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|query| query["id"] == saved.id)
+            .unwrap();
+        assert!(bundled_query.get("role").is_none());
         let mut duplicate = draft.clone();
         duplicate.name = "EXPORTER VERSION".into();
         assert!(
@@ -140,11 +159,17 @@ mod tests {
         WorkspaceService::unlock(&state, directory.to_string_lossy().into_owned(), password)
             .unwrap();
         let loaded = state.with_connection(load).unwrap();
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].query, updated.query);
-        assert_eq!(loaded[0].revision, 2);
+        let loaded_query = loaded.iter().find(|query| query.id == updated.id).unwrap();
+        assert_eq!(loaded_query.query, updated.query);
+        assert_eq!(loaded_query.revision, 2);
         delete(&state, &updated.id).unwrap();
-        assert!(state.with_connection(load).unwrap().is_empty());
+        assert!(
+            state
+                .with_connection(load)
+                .unwrap()
+                .iter()
+                .all(|query| query.id != updated.id)
+        );
         state.lock().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }

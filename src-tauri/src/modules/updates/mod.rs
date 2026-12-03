@@ -182,7 +182,9 @@ pub async fn install_app_update(
         progress("backing-up", downloaded, None);
         // A workspace may live in a cloud-synced folder. Update backups must not
         // depend on its provider accepting new directories or file writes.
-        let backup_root = app.path().app_local_data_dir()
+        let backup_root = app
+            .path()
+            .app_local_data_dir()
             .map_err(|e| format!("Could not locate the local update backup folder: {e}"))?
             .join("workspace-backups");
         let backup = workspace

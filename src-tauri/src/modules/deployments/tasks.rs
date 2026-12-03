@@ -43,7 +43,9 @@ fn load(connection: &Connection) -> rusqlite::Result<Vec<DeploymentTask>> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut items = connection.prepare("SELECT id,role,plan_id FROM deployment_task_items WHERE task_id=?1 ORDER BY position,id")?;
+    let mut items = connection.prepare(
+        "SELECT id,role,plan_id FROM deployment_task_items WHERE task_id=?1 ORDER BY position,id",
+    )?;
     for task in &mut tasks {
         task.items = items
             .query_map([&task.id], |row| {
@@ -61,7 +63,9 @@ fn load(connection: &Connection) -> rusqlite::Result<Vec<DeploymentTask>> {
 fn save(connection: &Connection, mut task: DeploymentTask) -> rusqlite::Result<String> {
     task.jira_key = task.jira_key.trim().to_uppercase();
     task.name = task.name.trim().into();
-    if task.name.is_empty() { task.name = task.jira_key.clone(); }
+    if task.name.is_empty() {
+        task.name = task.jira_key.clone();
+    }
     let valid_key = task
         .jira_key
         .rsplit_once('-')
@@ -76,7 +80,7 @@ fn save(connection: &Connection, mut task: DeploymentTask) -> rusqlite::Result<S
         });
     if !valid_key || task.jira_key.len() > 100 || task.name.is_empty() || task.name.len() > 200 {
         return Err(invalid(
-                "Enter a valid Jira key. Task names must not exceed 200 characters.",
+            "Enter a valid Jira key. Task names must not exceed 200 characters.",
         ));
     }
     if task.items.is_empty() || task.items.len() > 100 {
@@ -86,13 +90,8 @@ fn save(connection: &Connection, mut task: DeploymentTask) -> rusqlite::Result<S
     let mut ids = std::collections::HashSet::new();
     for item in &mut task.items {
         item.role = item.role.trim().into();
-        if item.role.is_empty()
-            || item.role.len() > 200
-            || !roles.insert(item.role.clone())
-        {
-            return Err(invalid(
-                "Every service needs a unique role.",
-            ));
+        if item.role.is_empty() || item.role.len() > 200 || !roles.insert(item.role.clone()) {
+            return Err(invalid("Every service needs a unique role."));
         }
         if item.id.is_empty() {
             item.id = Uuid::new_v4().to_string();
@@ -119,10 +118,11 @@ fn save(connection: &Connection, mut task: DeploymentTask) -> rusqlite::Result<S
             return Err(invalid("Unlink Plans before changing the Jira key."));
         }
         for item in existing.items.iter().filter(|item| item.plan_id.is_some()) {
-            if !task.items.iter().any(|next| {
-                next.id == item.id
-                    && next.role == item.role
-            }) {
+            if !task
+                .items
+                .iter()
+                .any(|next| next.id == item.id && next.role == item.role)
+            {
                 return Err(invalid(
                     "Unlink the Plan before changing or removing its role.",
                 ));
@@ -367,17 +367,26 @@ mod tests {
         let task: DeploymentTask = serde_json::from_value(serde_json::json!({
             "id":"", "jiraKey":"GPDM-25741", "name":"", "revision":0,
             "items":[{"id":"", "role":"ping_tool", "planId":null}]
-        })).unwrap();
+        }))
+        .unwrap();
         save(&db, task).unwrap();
         let task = load(&db).unwrap().remove(0);
         assert_eq!(task.name, "GPDM-25741");
-        db.execute("UPDATE deployment_task_items SET target_version='legacy-version' WHERE id=?1", [&task.items[0].id]).unwrap();
+        db.execute(
+            "UPDATE deployment_task_items SET target_version='legacy-version' WHERE id=?1",
+            [&task.items[0].id],
+        )
+        .unwrap();
         let inherited = definition().replace(", extra_vars: {IMAGE_VERSION: '2026.11.2'}", "");
         insert_plan(&db, "inherited", 1, &inherited);
         link(&db, &task.items[0].id, "inherited").unwrap();
         let loaded = load(&db).unwrap().remove(0);
         assert_eq!(loaded.items[0].plan_id.as_deref(), Some("inherited"));
-        assert!(serde_json::to_value(&loaded).unwrap()["items"][0].get("targetVersion").is_none());
+        assert!(
+            serde_json::to_value(&loaded).unwrap()["items"][0]
+                .get("targetVersion")
+                .is_none()
+        );
         save(&db, loaded).unwrap();
     }
 
@@ -478,13 +487,18 @@ mod tests {
                 .is_empty()
         );
         let inherited = definition().replace(", extra_vars: {IMAGE_VERSION: '2026.11.2'}", "");
-        let linked = QueueService::create_for_task(&state, inherited.clone(), Some(&item_id)).unwrap();
+        let linked =
+            QueueService::create_for_task(&state, inherited.clone(), Some(&item_id)).unwrap();
         let snapshot = QueueService::summary_snapshot(&state).unwrap();
         assert_eq!(snapshot.plans[0].status, "queued");
         assert_eq!(snapshot.plans[0].plan_number, 1);
         assert!(
-            QueueService::update(&state, &linked, definition().replace("GPDM-25741", "GPDM-1"))
-                .is_err()
+            QueueService::update(
+                &state,
+                &linked,
+                definition().replace("GPDM-25741", "GPDM-1")
+            )
+            .is_err()
         );
         QueueService::update(&state, &linked, inherited).unwrap();
         assert!(QueueService::create_for_task(&state, definition(), Some(&item_id)).is_err());

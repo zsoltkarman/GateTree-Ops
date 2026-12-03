@@ -1,10 +1,14 @@
 GateTree-Ops
 
+- Unreleased: Jira and CX Plan updates now support a compact deployment summary with service, validated image version, environment, successful host count, regions, deployment method and failed-job count instead of a host-by-host comment.
+
+- Unreleased: New and upgraded workspaces include a `storage_collector` Thanos query that validates the deployed host, region and resolved deployment image version. Existing queries with the same name are preserved.
+
 - Unreleased: Failed or stopped Thanos checks can be retried independently after their prerequisites complete, including while other regions are active. The retry uses the latest saved query, preserves deployment results, and leaves stopped deployments untouched.
 
 - Unreleased: OLAM jobs with confirmed failures or no-hosts warnings can be restarted while other regions are active. Retry starts a fresh OLAM job, preserves completed work and healthy regional runs, and keeps dependent steps blocked until the retry succeeds.
 
-- Unreleased: Add a validated 18-query Kafka rolling-upgrade preset for three brokers (IDs 1,2,3; kafka1/kafka2/kafka3 DNS names), including source freshness, scrape health, current-node JDK 25.0.5.1, ISR, leadership, recovery and failures. Prepared workspace Query Sets activate on the next schema upgrade without changing existing Plans.
+- Unreleased: Add a validated 18-query Kafka rolling-upgrade preset for three brokers (IDs 1,2,3), including source freshness, scrape health, current-node JDK 25.0.5.1, ISR, leadership, recovery and failures. Leader-count validation no longer assumes kafka1/kafka2/kafka3 DNS names, and upgraded workspaces replace only the unchanged legacy hostname-dependent query. Prepared workspace Query Sets activate on the next schema upgrade without changing existing Plans.
 
 - Unreleased: Config → Thanos Queries now supports reusable Query Sets. Planner can gate each host on all node- and cluster-scoped checks passing in consecutive complete rounds, with shared evaluation timestamps, minimum result counts, result age checks and a common timeout. Query Set policy and membership are frozen in each Plan; saved query text stays live. Missing queries/results, partial responses and failures block progress. Queue shows round progress and named check results in its logs. Existing single-query Plans retain their behavior.
 

@@ -72,7 +72,10 @@ struct OlamTargets {
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum OlamJobMode { PerHost, Together }
+enum OlamJobMode {
+    PerHost,
+    Together,
+}
 
 #[derive(Debug, Deserialize)]
 struct PlanStep {
@@ -102,21 +105,44 @@ struct JobDefinition {
 }
 
 impl QueueService {
-    pub(super) fn refresh_thanos_queries(state: &WorkspaceState, notify_agent: bool) -> Result<(), QueueError> {
+    pub(super) fn refresh_thanos_queries(
+        state: &WorkspaceState,
+        notify_agent: bool,
+    ) -> Result<(), QueueError> {
         super::live_queries::refresh(state, notify_agent)
     }
 
     pub fn completed_plan_copy(state: &WorkspaceState, id: &str) -> Result<JsonValue, QueueError> {
-        let (definition, status, plan_number): (String, String, i64) = state.with_connection(|connection| {
-            connection.query_row("SELECT definition_yaml,status,plan_number FROM deployment_plans WHERE id=?1", [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))
-        })?;
-        if status != "completed" { return Err(QueueError::Invalid("Only completed Plans can be copied into Planner Builder.".into())); }
+        let (definition, status, plan_number): (String, String, i64) =
+            state.with_connection(|connection| {
+                connection.query_row(
+                    "SELECT definition_yaml,status,plan_number FROM deployment_plans WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+            })?;
+        if status != "completed" {
+            return Err(QueueError::Invalid(
+                "Only completed Plans can be copied into Planner Builder.".into(),
+            ));
+        }
         let plan: JsonValue = serde_yaml::from_str(&definition)?;
-        let deployment = plan.pointer("/inputs/olam").or_else(|| plan.pointer("/inputs/ansible")).or_else(|| plan.pointer("/inputs/container"))
-            .ok_or_else(|| QueueError::Invalid("This Plan has no deployment inputs to copy.".into()))?;
+        let deployment = plan
+            .pointer("/inputs/olam")
+            .or_else(|| plan.pointer("/inputs/ansible"))
+            .or_else(|| plan.pointer("/inputs/container"))
+            .ok_or_else(|| {
+                QueueError::Invalid("This Plan has no deployment inputs to copy.".into())
+            })?;
         let account = deployment["account"].as_str().unwrap_or("");
         let account_id: Option<String> = state.with_connection(|connection| {
-            connection.query_row("SELECT id FROM vault_entries WHERE name=?1 COLLATE NOCASE", [account], |row| row.get(0)).optional()
+            connection
+                .query_row(
+                    "SELECT id FROM vault_entries WHERE name=?1 COLLATE NOCASE",
+                    [account],
+                    |row| row.get(0),
+                )
+                .optional()
         })?;
         Ok(json!({"plan":plan,"planNumber":plan_number,"accountId":account_id.unwrap_or_default()}))
     }
@@ -191,7 +217,11 @@ impl QueueService {
         }).map_err(QueueError::from)
     }
 
-    pub fn set_approve_all(state: &WorkspaceState, id: &str, enabled: bool) -> Result<(), QueueError> {
+    pub fn set_approve_all(
+        state: &WorkspaceState,
+        id: &str,
+        enabled: bool,
+    ) -> Result<(), QueueError> {
         state.with_connection(|connection| {
             if connection.execute("UPDATE deployment_plans SET approve_all = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", params![id, enabled])? == 0 {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -212,10 +242,22 @@ impl QueueService {
     }
 
     pub fn summary_snapshot(state: &WorkspaceState) -> Result<QueueSnapshot, QueueError> {
-        state.with_connection(|connection| Ok(QueueSnapshot { plans: load_plans(connection, false)? })).map_err(map_workspace_error)
+        state
+            .with_connection(|connection| {
+                Ok(QueueSnapshot {
+                    plans: load_plans(connection, false)?,
+                })
+            })
+            .map_err(map_workspace_error)
     }
 
-    pub fn log_chunk(state: &WorkspaceState, plan_id: &str, job_id: Option<&str>, offset: usize, hash: Option<&str>) -> Result<super::queue_model::QueueLogChunk, QueueError> {
+    pub fn log_chunk(
+        state: &WorkspaceState,
+        plan_id: &str,
+        job_id: Option<&str>,
+        offset: usize,
+        hash: Option<&str>,
+    ) -> Result<super::queue_model::QueueLogChunk, QueueError> {
         use sha2::{Digest, Sha256};
         let log = state.with_connection(|connection| {
             if let Some(job_id) = job_id {
@@ -228,27 +270,56 @@ impl QueueService {
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows.join("\n\n"))
         }).map_err(map_workspace_error)?;
-        let can_append = offset <= log.len() && log.is_char_boundary(offset) && hash.is_some_and(|hash| hash == format!("{:x}",Sha256::digest(&log.as_bytes()[..offset])));
-        Ok(super::queue_model::QueueLogChunk { reset: !can_append, text: log[if can_append {offset} else {0}..].into(), total_bytes: log.len(), hash: format!("{:x}", Sha256::digest(log.as_bytes())) })
+        let can_append = offset <= log.len()
+            && log.is_char_boundary(offset)
+            && hash.is_some_and(|hash| {
+                hash == format!("{:x}", Sha256::digest(&log.as_bytes()[..offset]))
+            });
+        Ok(super::queue_model::QueueLogChunk {
+            reset: !can_append,
+            text: log[if can_append { offset } else { 0 }..].into(),
+            total_bytes: log.len(),
+            hash: format!("{:x}", Sha256::digest(log.as_bytes())),
+        })
     }
 
     pub fn create(state: &WorkspaceState, definition: String) -> Result<String, QueueError> {
         Self::create_for_task(state, definition, None)
     }
 
-    pub fn create_for_task(state: &WorkspaceState, definition: String, task_item_id: Option<&str>) -> Result<String, QueueError> {
-        state.with_connection(|connection| {
-            let tx = connection.unchecked_transaction()?;
-            let id = create_in_transaction(&tx, &definition)?;
-            if let Some(item_id) = task_item_id { super::tasks::link(&tx, item_id, &id)?; }
-            tx.commit()?;
-            Ok(id)
-        }).map_err(map_workspace_error)
+    pub fn create_for_task(
+        state: &WorkspaceState,
+        definition: String,
+        task_item_id: Option<&str>,
+    ) -> Result<String, QueueError> {
+        state
+            .with_connection(|connection| {
+                let tx = connection.unchecked_transaction()?;
+                let id = create_in_transaction(&tx, &definition)?;
+                if let Some(item_id) = task_item_id {
+                    super::tasks::link(&tx, item_id, &id)?;
+                }
+                tx.commit()?;
+                Ok(id)
+            })
+            .map_err(map_workspace_error)
     }
 
-    pub fn create_batch(state: &WorkspaceState, group_id: &str, group_name: &str, definitions: Vec<String>) -> Result<Vec<String>, QueueError> {
-        if Uuid::parse_str(group_id).is_err() || group_name.trim().is_empty() || group_name.len() > 160 || definitions.is_empty() || definitions.len() > 100 {
-            return Err(QueueError::Invalid("Enter a group name and between 1 and 100 role Plans.".into()));
+    pub fn create_batch(
+        state: &WorkspaceState,
+        group_id: &str,
+        group_name: &str,
+        definitions: Vec<String>,
+    ) -> Result<Vec<String>, QueueError> {
+        if Uuid::parse_str(group_id).is_err()
+            || group_name.trim().is_empty()
+            || group_name.len() > 160
+            || definitions.is_empty()
+            || definitions.len() > 100
+        {
+            return Err(QueueError::Invalid(
+                "Enter a group name and between 1 and 100 role Plans.".into(),
+            ));
         }
         let group = json!({"id":group_id,"name":group_name.trim()});
         state.with_connection(|connection| {
@@ -384,7 +455,11 @@ impl QueueService {
         }).map_err(map_workspace_error)
     }
 
-    pub fn require_unarchived(state: &WorkspaceState, id: &str, job: bool) -> Result<(), QueueError> {
+    pub fn require_unarchived(
+        state: &WorkspaceState,
+        id: &str,
+        job: bool,
+    ) -> Result<(), QueueError> {
         state.with_connection(|db| {
             let plan_id = if job { db.query_row("SELECT plan_id FROM deployment_jobs WHERE id=?1",[id],|row|row.get::<_,String>(0))? } else { id.to_string() };
             let archived: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM workspace_metadata WHERE key='deployment_plan_archived:' || ?1 AND value='1')",[plan_id],|row|row.get(0))?;
@@ -511,8 +586,12 @@ fn agent_job_details(job: &AgentJobStatus) -> String {
     }
     if job.driver == "thanos" {
         let phase = match job.status.as_str() {
-            "queued" => "pending", "running" => "running", "completed" => "passed",
-            "failed" => "failed", "stopped" => "stopped", _ => job.status.as_str(),
+            "queued" => "pending",
+            "running" => "running",
+            "completed" => "passed",
+            "failed" => "failed",
+            "stopped" => "stopped",
+            _ => job.status.as_str(),
         };
         return format!("Thanos query {phase}");
     }
@@ -645,14 +724,35 @@ fn resolve_agent_credentials(
         }
     }
     if needs_thanos {
-        let config = process.pointer("/details/thanos").ok_or_else(|| to_sql_error(QueueError::Invalid("Configure details.thanos.".into())))?;
-        if config.get("auth").and_then(JsonValue::as_str).unwrap_or("none") != "none" {
-            let account = config.get("account").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| to_sql_error(QueueError::Invalid("Thanos authentication requires a Vault account.".into())))?;
-            if !accounts.iter().any(|a| a.eq_ignore_ascii_case(account.trim())) { accounts.push(account.trim().into()); }
+        let config = process
+            .pointer("/details/thanos")
+            .ok_or_else(|| to_sql_error(QueueError::Invalid("Configure details.thanos.".into())))?;
+        if config
+            .get("auth")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("none")
+            != "none"
+        {
+            let account = config
+                .get("account")
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    to_sql_error(QueueError::Invalid(
+                        "Thanos authentication requires a Vault account.".into(),
+                    ))
+                })?;
+            if !accounts
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(account.trim()))
+            {
+                accounts.push(account.trim().into());
+            }
         }
     }
-    if accounts.is_empty() { return Ok(Vec::new()); }
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
     let database_path: String = connection
         .query_row(
             "SELECT value FROM vault_settings WHERE key = 'keepass_database_path'",
@@ -1104,14 +1204,31 @@ fn load_process_definition(connection: &Connection, input: &PlanInput) -> rusqli
 
 fn generate_jobs(input: &PlanInput, process: &JsonValue) -> Result<Vec<JobDefinition>, QueueError> {
     let parallel = input.inputs.olam.parallel_regions.unwrap_or(1);
-    if !(1..=16).contains(&parallel) { return Err(QueueError::Invalid("Parallel regions must be a whole number from 1 to 16.".into())); }
+    if !(1..=16).contains(&parallel) {
+        return Err(QueueError::Invalid(
+            "Parallel regions must be a whole number from 1 to 16.".into(),
+        ));
+    }
     if parallel > 1 {
         let targets = &input.inputs.olam.targets;
-        if targets.job_mode != Some(OlamJobMode::PerHost) || !targets.inventory_groups.is_empty() || targets.hosts.is_empty() {
-            return Err(QueueError::Invalid("Parallel regions requires Separate job per host.".into()));
+        if targets.job_mode != Some(OlamJobMode::PerHost)
+            || !targets.inventory_groups.is_empty()
+            || targets.hosts.is_empty()
+        {
+            return Err(QueueError::Invalid(
+                "Parallel regions requires Separate job per host.".into(),
+            ));
         }
-        if targets.hosts.iter().any(|host| targets.host_sites.get(host).is_none_or(|site| !targets._sites.contains(site))) {
-            return Err(QueueError::Invalid("Every host needs a selected deployment region. Select deployment targets again.".into()));
+        if targets.hosts.iter().any(|host| {
+            targets
+                .host_sites
+                .get(host)
+                .is_none_or(|site| !targets._sites.contains(site))
+        }) {
+            return Err(QueueError::Invalid(
+                "Every host needs a selected deployment region. Select deployment targets again."
+                    .into(),
+            ));
         }
     }
     let steps = process
@@ -1123,26 +1240,51 @@ fn generate_jobs(input: &PlanInput, process: &JsonValue) -> Result<Vec<JobDefini
         })?;
     let catalog: JsonValue = serde_json::from_str(include_str!("drivers/catalog.json"))?;
     let mut jobs = Vec::new();
-    let has_queries = input.inputs.olam.steps.iter().any(|s| matches!(s.kind.as_str(), "thanos_query" | "thanos_query_set"));
+    let has_queries = input
+        .inputs
+        .olam
+        .steps
+        .iter()
+        .any(|s| matches!(s.kind.as_str(), "thanos_query" | "thanos_query_set"));
     for plan_step in &input.inputs.olam.steps {
-        if !matches!(plan_step.kind.as_str(), "" | "deploy" | "thanos_query" | "thanos_query_set") {
+        if !matches!(
+            plan_step.kind.as_str(),
+            "" | "deploy" | "thanos_query" | "thanos_query_set"
+        ) {
             return Err(QueueError::Invalid("Unknown Planner step type.".into()));
         }
         if plan_step.kind == "thanos_query_set" {
-            plan_step.query_set.as_ref().ok_or_else(|| QueueError::Invalid("Select a saved Thanos Query Set.".into()))?
-                .validate().map_err(QueueError::Invalid)?;
+            plan_step
+                .query_set
+                .as_ref()
+                .ok_or_else(|| QueueError::Invalid("Select a saved Thanos Query Set.".into()))?
+                .validate()
+                .map_err(QueueError::Invalid)?;
         }
         if plan_step.kind == "thanos_query" {
             let query = plan_step.query.as_deref().unwrap_or("").trim();
             if query.is_empty() || query.len() > 32768 {
-                return Err(QueueError::Invalid("Thanos step requires a PromQL query (maximum 32768 bytes).".into()));
+                return Err(QueueError::Invalid(
+                    "Thanos step requires a PromQL query (maximum 32768 bytes).".into(),
+                ));
             }
         }
     }
     if has_queries {
-        let deployments = steps.iter().filter(|s| matches!(s["driver"].as_str(), Some("olam" | "container")) && s["action"] == "deploy").count();
-        if deployments != 1 { return Err(QueueError::Invalid("Thanos Planner steps require exactly one deploy step in the Process Config to preserve step order.".into())); }
-        crate::agent_ipc::validate_thanos_config(process.pointer("/details/thanos").ok_or_else(|| QueueError::Invalid("Configure details.thanos in Deployments → Config.".into()))?).map_err(QueueError::Invalid)?;
+        let deployments = steps
+            .iter()
+            .filter(|s| {
+                matches!(s["driver"].as_str(), Some("olam" | "container"))
+                    && s["action"] == "deploy"
+            })
+            .count();
+        if deployments != 1 {
+            return Err(QueueError::Invalid("Thanos Planner steps require exactly one deploy step in the Process Config to preserve step order.".into()));
+        }
+        crate::agent_ipc::validate_thanos_config(process.pointer("/details/thanos").ok_or_else(
+            || QueueError::Invalid("Configure details.thanos in Deployments → Config.".into()),
+        )?)
+        .map_err(QueueError::Invalid)?;
     }
     for step in steps {
         let field = |key: &str| {
@@ -1177,8 +1319,19 @@ fn generate_jobs(input: &PlanInput, process: &JsonValue) -> Result<Vec<JobDefini
             "thanos" => {
                 crate::agent_ipc::validate_thanos_config(details).map_err(QueueError::Invalid)?;
                 let query = field("query")?;
-                if query.len() > 32768 || query.contains("${") { return Err(QueueError::Invalid("Use a complete PromQL query without unresolved placeholders.".into())); }
-                jobs.push(JobDefinition { name:name.into(), target:None, details:"Thanos query validation pending".into(), payload:Some(json!({"query":query}).to_string()), driver:driver.into(), action:action.into() });
+                if query.len() > 32768 || query.contains("${") {
+                    return Err(QueueError::Invalid(
+                        "Use a complete PromQL query without unresolved placeholders.".into(),
+                    ));
+                }
+                jobs.push(JobDefinition {
+                    name: name.into(),
+                    target: None,
+                    details: "Thanos query validation pending".into(),
+                    payload: Some(json!({"query":query}).to_string()),
+                    driver: driver.into(),
+                    action: action.into(),
+                });
             }
             "jira" | "cx" => {
                 let target = if driver == "jira" {
@@ -1189,7 +1342,9 @@ fn generate_jobs(input: &PlanInput, process: &JsonValue) -> Result<Vec<JobDefini
                 .filter(|value| !value.is_empty());
                 // Ticket integrations are optional per Plan. Without a ticket,
                 // neither validation nor report jobs exist for that driver.
-                let Some(target) = target else { continue; };
+                let Some(target) = target else {
+                    continue;
+                };
                 if driver == "cx" && action == "update" {
                     if step
                         .get("requester")
@@ -1272,7 +1427,9 @@ fn generate_jobs(input: &PlanInput, process: &JsonValue) -> Result<Vec<JobDefini
                 };
                 validate_olam_input(input)?;
                 if driver == "container" && input.inputs.olam.targets._sites.is_empty() {
-                    return Err(QueueError::Invalid("Container deployment requires at least one site in Planner.".into()));
+                    return Err(QueueError::Invalid(
+                        "Container deployment requires at least one site in Planner.".into(),
+                    ));
                 }
                 let defaults = details
                     .get("payload_defaults")
@@ -1291,37 +1448,66 @@ fn generate_jobs(input: &PlanInput, process: &JsonValue) -> Result<Vec<JobDefini
                         "Process details.olam.payload_defaults.ENVIRONMENT is required.".into(),
                     ));
                 }
-                if driver == "olam" && details
-                    .get("account")
-                    .and_then(JsonValue::as_str)
-                    .is_none_or(|value| value.trim().is_empty())
+                if driver == "olam"
+                    && details
+                        .get("account")
+                        .and_then(JsonValue::as_str)
+                        .is_none_or(|value| value.trim().is_empty())
                 {
                     return Err(QueueError::Invalid(
                         "Process details.olam.account is required.".into(),
                     ));
                 }
                 let targets = &input.inputs.olam.targets;
-                let limits: Vec<String> = if targets.inventory_groups.is_empty() { &targets.hosts } else { &targets.inventory_groups }
-                    .iter().map(|limit| limit.trim().to_owned()).collect();
+                let limits: Vec<String> = if targets.inventory_groups.is_empty() {
+                    &targets.hosts
+                } else {
+                    &targets.inventory_groups
+                }
+                .iter()
+                .map(|limit| limit.trim().to_owned())
+                .collect();
                 // Missing mode preserves existing Plans: hosts run separately,
                 // while inventory_groups are sent together.
                 let together = targets.job_mode == Some(OlamJobMode::Together)
                     || (targets.job_mode.is_none() && !targets.inventory_groups.is_empty());
-                let target_sets: Vec<Vec<String>> = if together { vec![limits] } else { limits.into_iter().map(|host| vec![host]).collect() };
+                let target_sets: Vec<Vec<String>> = if together {
+                    vec![limits]
+                } else {
+                    limits.into_iter().map(|host| vec![host]).collect()
+                };
                 let mut preceding_deploy = false;
                 let mut consumed_queries = 0;
                 for (step_index, plan_step) in input.inputs.olam.steps.iter().enumerate() {
-                    if consumed_queries > 0 { consumed_queries -= 1; continue; }
+                    if consumed_queries > 0 {
+                        consumed_queries -= 1;
+                        continue;
+                    }
                     if matches!(plan_step.kind.as_str(), "thanos_query" | "thanos_query_set") {
                         if action == "deploy" {
-                            jobs.extend(build_thanos_jobs(plan_step, &input.inputs.olam.targets, process, preceding_deploy, None)?);
+                            jobs.extend(build_thanos_jobs(
+                                plan_step,
+                                &input.inputs.olam.targets,
+                                process,
+                                preceding_deploy,
+                                None,
+                            )?);
                         }
                         continue;
                     }
-                    if action == "deploy" { preceding_deploy = true; }
+                    if action == "deploy" {
+                        preceding_deploy = true;
+                    }
                     let host_queries: Vec<&PlanStep> = if action == "deploy" && !together {
-                        input.inputs.olam.steps[step_index + 1..].iter().take_while(|s| matches!(s.kind.as_str(), "thanos_query" | "thanos_query_set")).collect()
-                    } else { Vec::new() };
+                        input.inputs.olam.steps[step_index + 1..]
+                            .iter()
+                            .take_while(|s| {
+                                matches!(s.kind.as_str(), "thanos_query" | "thanos_query_set")
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     consumed_queries = host_queries.len();
                     for role in &input.inputs.olam.targets.roles {
                         for limits in &target_sets {
@@ -1341,9 +1527,17 @@ fn generate_jobs(input: &PlanInput, process: &JsonValue) -> Result<Vec<JobDefini
                                     }
                                 ),
                                 payload: Some({
-                                    let mut payload: JsonValue = serde_json::from_str(&build_olam_payload(input, limits, Some(plan_step), role, defaults)?)?;
+                                    let mut payload: JsonValue =
+                                        serde_json::from_str(&build_olam_payload(
+                                            input,
+                                            limits,
+                                            Some(plan_step),
+                                            role,
+                                            defaults,
+                                        )?)?;
                                     if driver == "container" {
-                                        payload["_container_sites"] = json!(input.inputs.olam.targets._sites);
+                                        payload["_container_sites"] =
+                                            json!(input.inputs.olam.targets._sites);
                                     }
                                     serde_json::to_string_pretty(&payload)?
                                 }),
@@ -1352,22 +1546,40 @@ fn generate_jobs(input: &PlanInput, process: &JsonValue) -> Result<Vec<JobDefini
                             });
                             for query_step in &host_queries {
                                 let template = query_step.query.as_deref().unwrap_or("");
-                                if query_step.kind == "thanos_query" && !template.contains("${DEPLOY_HOST_REGEX}") {
+                                if query_step.kind == "thanos_query"
+                                    && !template.contains("${DEPLOY_HOST_REGEX}")
+                                {
                                     return Err(QueueError::Invalid("Per-host Thanos validation requires instance=~\"${DEPLOY_HOST_REGEX}\" so another host cannot satisfy the check. Choose Separate job per host and update the query.".into()));
                                 }
                                 let host = limits[0].as_str();
                                 let mut scoped_targets = OlamTargets::default();
-                                scoped_targets._sites = if let Some(site) = targets.host_sites.get(host) {
-                                    if !targets._sites.iter().any(|selected| selected.trim() == site.trim()) {
-                                        return Err(QueueError::Invalid(format!("Host '{host}' has a site outside the selected deployment sites.")));
+                                scoped_targets._sites = if let Some(site) =
+                                    targets.host_sites.get(host)
+                                {
+                                    if !targets
+                                        ._sites
+                                        .iter()
+                                        .any(|selected| selected.trim() == site.trim())
+                                    {
+                                        return Err(QueueError::Invalid(format!(
+                                            "Host '{host}' has a site outside the selected deployment sites."
+                                        )));
                                     }
                                     vec![site.clone()]
                                 } else if targets._sites.len() <= 1 {
                                     targets._sites.clone()
                                 } else {
-                                    return Err(QueueError::Invalid(format!("Missing targets.host_sites entry for '{host}'. Recreate the Plan in Planner Builder.")));
+                                    return Err(QueueError::Invalid(format!(
+                                        "Missing targets.host_sites entry for '{host}'. Recreate the Plan in Planner Builder."
+                                    )));
                                 };
-                                jobs.extend(build_thanos_jobs(query_step, &scoped_targets, process, true, Some(host))?);
+                                jobs.extend(build_thanos_jobs(
+                                    query_step,
+                                    &scoped_targets,
+                                    process,
+                                    true,
+                                    Some(host),
+                                )?);
                             }
                         }
                     }
@@ -1387,18 +1599,36 @@ pub(super) fn validate_thanos_query_template(template: &str) -> Result<(), Strin
     if template.trim().is_empty() || template.len() > 32768 {
         return Err("Enter a PromQL query (maximum 32768 bytes).".into());
     }
-    resolve_thanos_query(template, Some("region"), Some("version"), Some("host.example.test"))
-        .map(|_| ()).map_err(|error| error.to_string())
+    resolve_thanos_query(
+        template,
+        Some("region"),
+        Some("version"),
+        Some("host.example.test"),
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 // Placeholders are string contents, never raw PromQL. Escape using JSON string
 // rules, which are accepted by PromQL double-quoted strings. Reject use outside
 // such strings rather than allowing a version/site to change the expression.
-pub(super) fn resolve_thanos_query(template: &str, region: Option<&str>, version: Option<&str>, host: Option<&str>) -> Result<String, QueueError> {
+pub(super) fn resolve_thanos_query(
+    template: &str,
+    region: Option<&str>,
+    version: Option<&str>,
+    host: Option<&str>,
+) -> Result<String, QueueError> {
     let host_regex = host.map(|host| {
-        let escaped: String = host.chars().flat_map(|c| {
-            if ".+*?()|[]{}^$\\".contains(c) { vec!['\\', c] } else { vec![c] }
-        }).collect();
+        let escaped: String = host
+            .chars()
+            .flat_map(|c| {
+                if ".+*?()|[]{}^$\\".contains(c) {
+                    vec!['\\', c]
+                } else {
+                    vec![c]
+                }
+            })
+            .collect();
         format!("([a-zA-Z][a-zA-Z0-9+.-]*://)?{escaped}(:[0-9]+)?")
     });
     let mut result = String::new();
@@ -1411,11 +1641,16 @@ pub(super) fn resolve_thanos_query(template: &str, region: Option<&str>, version
             let mut key = String::new();
             let mut closed = false;
             for next in chars.by_ref() {
-                if next == '}' { closed = true; break; }
+                if next == '}' {
+                    closed = true;
+                    break;
+                }
                 key.push(next);
             }
             if !closed || quote != Some('"') || escaped {
-                return Err(QueueError::Invalid("Query placeholders must be inside double-quoted label values.".into()));
+                return Err(QueueError::Invalid(
+                    "Query placeholders must be inside double-quoted label values.".into(),
+                ));
             }
             let value = match key.as_str() {
                 "DEPLOY_REGION" => region,
@@ -1424,54 +1659,128 @@ pub(super) fn resolve_thanos_query(template: &str, region: Option<&str>, version
                 // Bound to the completed deployment's resolved role variables
                 // by the Agent, never to the current local checkout.
                 "DEPLOY_IMAGE_VERSION" => Some("${DEPLOY_IMAGE_VERSION}"),
-                _ => return Err(QueueError::Invalid(format!("Unknown query placeholder: ${{{key}}}."))),
-            }.filter(|v| !v.trim().is_empty()).ok_or_else(|| QueueError::Invalid(format!("Missing value for query placeholder ${{{key}}}.")))?;
+                _ => {
+                    return Err(QueueError::Invalid(format!(
+                        "Unknown query placeholder: ${{{key}}}."
+                    )));
+                }
+            }
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| {
+                QueueError::Invalid(format!("Missing value for query placeholder ${{{key}}}."))
+            })?;
             let encoded = serde_json::to_string(value)?;
-            result.push_str(&encoded[1..encoded.len()-1]);
+            result.push_str(&encoded[1..encoded.len() - 1]);
         } else {
             result.push(c);
-            if escaped { escaped = false; }
-            else if quote.is_some() && c == '\\' && quote != Some('`') { escaped = true; }
-            else if quote == Some(c) { quote = None; }
-            else if quote.is_none() && matches!(c, '"' | '\'' | '`') { quote = Some(c); }
+            if escaped {
+                escaped = false;
+            } else if quote.is_some() && c == '\\' && quote != Some('`') {
+                escaped = true;
+            } else if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() && matches!(c, '"' | '\'' | '`') {
+                quote = Some(c);
+            }
         }
     }
-    if template.contains("${") && quote.is_some() { return Err(QueueError::Invalid("Query contains an unterminated quoted string.".into())); }
-    if result.replace("${DEPLOY_IMAGE_VERSION}", "").contains("${") { return Err(QueueError::Invalid("Resolved Thanos query contains an unresolved placeholder.".into())); }
-    if result.len() > 32768 { return Err(QueueError::Invalid("Resolved Thanos query exceeds 32768 bytes.".into())); }
+    if template.contains("${") && quote.is_some() {
+        return Err(QueueError::Invalid(
+            "Query contains an unterminated quoted string.".into(),
+        ));
+    }
+    if result.replace("${DEPLOY_IMAGE_VERSION}", "").contains("${") {
+        return Err(QueueError::Invalid(
+            "Resolved Thanos query contains an unresolved placeholder.".into(),
+        ));
+    }
+    if result.len() > 32768 {
+        return Err(QueueError::Invalid(
+            "Resolved Thanos query exceeds 32768 bytes.".into(),
+        ));
+    }
     Ok(result)
 }
 
-fn thanos_regions(needs_region: bool, targets: &OlamTargets, process: &JsonValue, preceding_deploy: bool) -> Result<Vec<Option<String>>, QueueError> {
+fn thanos_regions(
+    needs_region: bool,
+    targets: &OlamTargets,
+    process: &JsonValue,
+    preceding_deploy: bool,
+) -> Result<Vec<Option<String>>, QueueError> {
     let mut regions = Vec::new();
     if needs_region {
-        if !preceding_deploy { return Err(QueueError::Invalid("DEPLOY_REGION requires a preceding Deploy step.".into())); }
-        if targets._sites.is_empty() { return Err(QueueError::Invalid("Select deployment sites for DEPLOY_REGION.".into())); }
+        if !preceding_deploy {
+            return Err(QueueError::Invalid(
+                "DEPLOY_REGION requires a preceding Deploy step.".into(),
+            ));
+        }
+        if targets._sites.is_empty() {
+            return Err(QueueError::Invalid(
+                "Select deployment sites for DEPLOY_REGION.".into(),
+            ));
+        }
         let mapping = process.pointer("/details/thanos/region_map");
-        if mapping.is_some_and(|m| !m.is_object()) { return Err(QueueError::Invalid("details.thanos.region_map must be a site-to-region object.".into())); }
+        if mapping.is_some_and(|m| !m.is_object()) {
+            return Err(QueueError::Invalid(
+                "details.thanos.region_map must be a site-to-region object.".into(),
+            ));
+        }
         for site in &targets._sites {
             let site = site.trim();
             let region = match mapping.and_then(|m| m.get(site)) {
-                Some(value) => value.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| QueueError::Invalid(format!("Invalid Thanos region mapping for site '{site}'.")))?.trim(),
+                Some(value) => value
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        QueueError::Invalid(format!(
+                            "Invalid Thanos region mapping for site '{site}'."
+                        ))
+                    })?
+                    .trim(),
                 None => site,
             };
-            if region.is_empty() { return Err(QueueError::Invalid("Deployment sites must not be empty.".into())); }
-            if !regions.contains(&region.to_owned()) { regions.push(region.to_owned()); }
+            if region.is_empty() {
+                return Err(QueueError::Invalid(
+                    "Deployment sites must not be empty.".into(),
+                ));
+            }
+            if !regions.contains(&region.to_owned()) {
+                regions.push(region.to_owned());
+            }
         }
     }
-    Ok(if regions.is_empty() { vec![None] } else { regions.into_iter().map(Some).collect() })
+    Ok(if regions.is_empty() {
+        vec![None]
+    } else {
+        regions.into_iter().map(Some).collect()
+    })
 }
 
-fn build_thanos_jobs(step: &PlanStep, targets: &OlamTargets, process: &JsonValue, preceding_deploy: bool, host: Option<&str>) -> Result<Vec<JobDefinition>, QueueError> {
+fn build_thanos_jobs(
+    step: &PlanStep,
+    targets: &OlamTargets,
+    process: &JsonValue,
+    preceding_deploy: bool,
+    host: Option<&str>,
+) -> Result<Vec<JobDefinition>, QueueError> {
     if step.kind == "thanos_query_set" {
         return build_thanos_set_jobs(step, targets, process, preceding_deploy, host);
     }
     let template = step.query.as_deref().unwrap_or("").trim();
     if template.contains("${DEPLOY_IMAGE_VERSION}") && (!preceding_deploy || host.is_none()) {
-        return Err(QueueError::Invalid("DEPLOY_IMAGE_VERSION requires a preceding Deploy step and Separate job per host.".into()));
+        return Err(QueueError::Invalid(
+            "DEPLOY_IMAGE_VERSION requires a preceding Deploy step and Separate job per host."
+                .into(),
+        ));
     }
     let version = step.expected_version.as_deref().map(str::trim);
-    let contexts = thanos_regions(template.contains("${DEPLOY_REGION}"), targets, process, preceding_deploy)?;
+    let contexts = thanos_regions(
+        template.contains("${DEPLOY_REGION}"),
+        targets,
+        process,
+        preceding_deploy,
+    )?;
     contexts.iter().map(|region| {
         let region = region.as_deref();
         let query = resolve_thanos_query(template, region, version, host)?;
@@ -1487,14 +1796,28 @@ fn build_thanos_jobs(step: &PlanStep, targets: &OlamTargets, process: &JsonValue
     }).collect()
 }
 
-fn build_thanos_set_jobs(step: &PlanStep, targets: &OlamTargets, process: &JsonValue, preceding_deploy: bool, host: Option<&str>) -> Result<Vec<JobDefinition>, QueueError> {
-    let set = step.query_set.as_ref().ok_or_else(|| QueueError::Invalid("Missing Thanos Query Set.".into()))?;
+fn build_thanos_set_jobs(
+    step: &PlanStep,
+    targets: &OlamTargets,
+    process: &JsonValue,
+    preceding_deploy: bool,
+    host: Option<&str>,
+) -> Result<Vec<JobDefinition>, QueueError> {
+    let set = step
+        .query_set
+        .as_ref()
+        .ok_or_else(|| QueueError::Invalid("Missing Thanos Query Set.".into()))?;
     set.validate().map_err(QueueError::Invalid)?;
-    if !preceding_deploy || targets._sites.len() != 1 && host.is_some() || targets._sites.is_empty() {
-        return Err(QueueError::Invalid("Query Sets require a preceding Deploy step and selected deployment sites.".into()));
+    if !preceding_deploy || targets._sites.len() != 1 && host.is_some() || targets._sites.is_empty()
+    {
+        return Err(QueueError::Invalid(
+            "Query Sets require a preceding Deploy step and selected deployment sites.".into(),
+        ));
     }
     if set.items.iter().any(|item| item.scope == "node") && host.is_none() {
-        return Err(QueueError::Invalid("Node-scoped Query Set items require Separate job per host.".into()));
+        return Err(QueueError::Invalid(
+            "Node-scoped Query Set items require Separate job per host.".into(),
+        ));
     }
     let contexts = thanos_regions(true, targets, process, preceding_deploy)?;
     contexts.iter().map(|region| {
@@ -1516,7 +1839,6 @@ fn build_thanos_set_jobs(step: &PlanStep, targets: &OlamTargets, process: &JsonV
         })
     }).collect()
 }
-
 
 fn build_olam_payload(
     input: &PlanInput,
@@ -1542,10 +1864,20 @@ fn build_olam_payload(
     payload.insert("ansible_user".into(), json!("$encrypted$"));
     payload.insert("playbook_name".into(), json!(role.trim()));
     payload.insert("STRATEGY".into(), json!(input.inputs.olam.strategy.trim()));
-    if let Some(cx) = input.inputs.cx.as_ref().filter(|cx| !cx.request.trim().is_empty()) {
+    if let Some(cx) = input
+        .inputs
+        .cx
+        .as_ref()
+        .filter(|cx| !cx.request.trim().is_empty())
+    {
         payload.insert("ticket_id".into(), json!(cx.request.trim()));
         payload.insert("ticket_system".into(), json!("CX"));
-    } else if let Some(jira) = input.inputs.jira.as_ref().filter(|jira| !jira.issue.trim().is_empty()) {
+    } else if let Some(jira) = input
+        .inputs
+        .jira
+        .as_ref()
+        .filter(|jira| !jira.issue.trim().is_empty())
+    {
         payload.insert("ticket_id".into(), json!(jira.issue.trim()));
         payload.insert("ticket_system".into(), json!("JIRA"));
     }
@@ -1553,10 +1885,12 @@ fn build_olam_payload(
 }
 
 fn create_in_transaction(connection: &Connection, definition: &str) -> rusqlite::Result<String> {
-    let input: PlanInput = serde_yaml::from_str(definition).map_err(|e|to_sql_error(QueueError::Yaml(e)))?;
+    let input: PlanInput =
+        serde_yaml::from_str(definition).map_err(|e| to_sql_error(QueueError::Yaml(e)))?;
     validate_input(&input).map_err(to_sql_error)?;
     let process_definition = load_process_definition(connection, &input)?;
-    let process: JsonValue = serde_json::from_str(&process_definition).map_err(|e|to_sql_error(QueueError::Json(e)))?;
+    let process: JsonValue =
+        serde_json::from_str(&process_definition).map_err(|e| to_sql_error(QueueError::Json(e)))?;
     let jobs = generate_jobs(&input, &process).map_err(to_sql_error)?;
     validate_references(connection, &input, &jobs).map_err(to_sql_error)?;
     let id = Uuid::new_v4().to_string();
@@ -1564,7 +1898,7 @@ fn create_in_transaction(connection: &Connection, definition: &str) -> rusqlite:
     let number: i64 = connection.query_row("SELECT CAST(value AS INTEGER) FROM workspace_metadata WHERE key='deployment_plan_sequence'",[],|row|row.get(0))?;
     connection.execute("INSERT INTO deployment_plans(id,plan_number,name,process_name,definition_yaml,process_definition_json) VALUES(?1,?2,?3,?4,?5,?6)",
         params![id,number,input.plan_name.trim(),input.process.trim(),definition,process_definition])?;
-    insert_jobs(connection,&id,jobs)?;
+    insert_jobs(connection, &id, jobs)?;
     Ok(id)
 }
 
@@ -1641,7 +1975,9 @@ fn load_plans(connection: &Connection, include_logs: bool) -> rusqlite::Result<V
     let plans = statement
         .query_map([], |row| {
             Ok(QueuePlan {
-                group: row.get::<_,Option<String>>(9)?.and_then(|value|serde_json::from_str(&value).ok()),
+                group: row
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|value| serde_json::from_str(&value).ok()),
                 archived: row.get(8)?,
                 parallel_regions: 1,
                 approve_all: row.get(7)?,
@@ -1775,82 +2111,151 @@ inputs:
 
     #[test]
     fn multi_role_batch_is_atomic_idempotent_and_persists_group_metadata() {
-        let directory = std::env::temp_dir().join(format!("gt-multi-role-{}",Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("gt-multi-role-{}", Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
         let state = WorkspaceState::default();
-        WorkspaceService::create(&state,directory.to_string_lossy().into_owned(),"test workspace password").unwrap();
+        WorkspaceService::create(
+            &state,
+            directory.to_string_lossy().into_owned(),
+            "test workspace password",
+        )
+        .unwrap();
         let config = json!({"steps":[{"name":"Deploy","driver":"olam","action":"deploy","workflow":["approve","deploy"]}],"details":{"olam":{"account":"deployment","payload_defaults":{"ENVIRONMENT":"test"}}}});
         state.with_connection(|db| {
             db.execute("INSERT INTO deployment_processes(id,name,definition_json) VALUES('process','Deploy',?1)",[config.to_string()])?;
             db.execute("INSERT INTO vault_entries(id,name,entry_path) VALUES('account','deployment','Accounts/deployment')",[])?;
             Ok(())
         }).unwrap();
-        let definition = |role: &str, host: &str| format!("plan_name: Batch - {role}\nprocess: Deploy\ninputs:\n  olam:\n    strategy: linear\n    account: deployment\n    targets: {{roles: [{role}], hosts: [{host}]}}\n    steps: [{{name: Deploy}}]\n");
+        let definition = |role: &str, host: &str| {
+            format!(
+                "plan_name: Batch - {role}\nprocess: Deploy\ninputs:\n  olam:\n    strategy: linear\n    account: deployment\n    targets: {{roles: [{role}], hosts: [{host}]}}\n    steps: [{{name: Deploy}}]\n"
+            )
+        };
         let group = Uuid::new_v4().to_string();
-        let definitions = vec![definition("collector","consumer"),definition("maintainer","redis")];
-        let mut invalid = definitions.clone(); invalid[1]=invalid[1].replace("process: Deploy","process: Missing");
-        assert!(QueueService::create_batch(&state,&group,"November",invalid).is_err());
-        state.with_connection(|db| {
-            assert_eq!(db.query_row("SELECT COUNT(*) FROM deployment_plans",[],|r|r.get::<_,i64>(0))?,0);
-            assert_eq!(db.query_row("SELECT COUNT(*) FROM deployment_jobs",[],|r|r.get::<_,i64>(0))?,0);
-            assert_eq!(db.query_row("SELECT value FROM workspace_metadata WHERE key='deployment_plan_sequence'",[],|r|r.get::<_,String>(0))?,"0");
-            Ok(())
-        }).unwrap();
-        let ids = QueueService::create_batch(&state,&group,"November",definitions.clone()).unwrap();
-        assert_eq!(ids.len(),2);
-        assert_eq!(QueueService::create_batch(&state,&group,"November",definitions.clone()).unwrap(),ids);
-        assert!(QueueService::create_batch(&state,&group,"Changed",definitions).is_err());
-        let duplicate = vec![definition("collector","consumer"),definition("collector","other")];
-        assert!(QueueService::create_batch(&state,&Uuid::new_v4().to_string(),"Duplicate",duplicate).is_err());
+        let definitions = vec![
+            definition("collector", "consumer"),
+            definition("maintainer", "redis"),
+        ];
+        let mut invalid = definitions.clone();
+        invalid[1] = invalid[1].replace("process: Deploy", "process: Missing");
+        assert!(QueueService::create_batch(&state, &group, "November", invalid).is_err());
+        state
+            .with_connection(|db| {
+                assert_eq!(
+                    db.query_row("SELECT COUNT(*) FROM deployment_plans", [], |r| r
+                        .get::<_, i64>(0))?,
+                    0
+                );
+                assert_eq!(
+                    db.query_row("SELECT COUNT(*) FROM deployment_jobs", [], |r| r
+                        .get::<_, i64>(0))?,
+                    0
+                );
+                assert_eq!(
+                    db.query_row(
+                        "SELECT value FROM workspace_metadata WHERE key='deployment_plan_sequence'",
+                        [],
+                        |r| r.get::<_, String>(0)
+                    )?,
+                    "0"
+                );
+                Ok(())
+            })
+            .unwrap();
+        let ids =
+            QueueService::create_batch(&state, &group, "November", definitions.clone()).unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            QueueService::create_batch(&state, &group, "November", definitions.clone()).unwrap(),
+            ids
+        );
+        assert!(QueueService::create_batch(&state, &group, "Changed", definitions).is_err());
+        let duplicate = vec![
+            definition("collector", "consumer"),
+            definition("collector", "other"),
+        ];
+        assert!(
+            QueueService::create_batch(&state, &Uuid::new_v4().to_string(), "Duplicate", duplicate)
+                .is_err()
+        );
         state.lock().unwrap();
-        WorkspaceService::unlock(&state,directory.to_string_lossy().into_owned(),"test workspace password").unwrap();
+        WorkspaceService::unlock(
+            &state,
+            directory.to_string_lossy().into_owned(),
+            "test workspace password",
+        )
+        .unwrap();
         let snapshot = QueueService::summary_snapshot(&state).unwrap();
-        assert_eq!(snapshot.plans.len(),2);
+        assert_eq!(snapshot.plans.len(), 2);
         for plan in snapshot.plans {
-            assert_eq!(plan.group.as_ref().unwrap().id,group);
-            assert_eq!(plan.group.as_ref().unwrap().name,"November");
-            assert_eq!(plan.status,"queued");
-            assert!(plan.jobs.iter().all(|job|job.status=="queued"));
-            assert!(plan.plan_number==1 || plan.plan_number==2);
+            assert_eq!(plan.group.as_ref().unwrap().id, group);
+            assert_eq!(plan.group.as_ref().unwrap().name, "November");
+            assert_eq!(plan.status, "queued");
+            assert!(plan.jobs.iter().all(|job| job.status == "queued"));
+            assert!(plan.plan_number == 1 || plan.plan_number == 2);
         }
-        state.lock().unwrap(); fs::remove_dir_all(directory).unwrap();
+        state.lock().unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn completed_plan_copy_is_read_only_and_resolves_the_account_reference() {
-        let directory = std::env::temp_dir().join(format!("gt-plan-copy-{}",Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("gt-plan-copy-{}", Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
         let state = WorkspaceState::default();
-        WorkspaceService::create(&state,directory.to_string_lossy().into_owned(),"test workspace password").unwrap();
+        WorkspaceService::create(
+            &state,
+            directory.to_string_lossy().into_owned(),
+            "test workspace password",
+        )
+        .unwrap();
         let definition = "plan_name: Completed release\nprocess: Staging\ninputs:\n  ansible:\n    account: deployment\n    targets: {roles: [exporter], hosts: [old-host]}\n    steps: [{name: Deploy}]\n";
         state.with_connection(|db| {
             db.execute("INSERT INTO vault_entries(id,name,entry_path) VALUES('account','deployment','Accounts/deployment')",[])?;
             db.execute("INSERT INTO deployment_plans(id,name,process_name,definition_yaml,status,plan_number,approve_all) VALUES('source','Completed release','Staging',?1,'completed',29,1)",[definition])?;
             Ok(())
         }).unwrap();
-        let draft = QueueService::completed_plan_copy(&state,"source").unwrap();
-        assert_eq!(draft["accountId"],"account");assert_eq!(draft["planNumber"],29);
-        assert_eq!(draft["plan"]["inputs"]["ansible"]["account"],"deployment");
-        state.with_connection(|db| {
-            let count:i64=db.query_row("SELECT COUNT(*) FROM deployment_plans",[],|r|r.get(0))?;
-            assert_eq!(count,1);
-            let original:String=db.query_row("SELECT definition_yaml FROM deployment_plans WHERE id='source'",[],|r|r.get(0))?;
-            assert_eq!(original,definition);
-            db.execute("UPDATE deployment_plans SET status='running' WHERE id='source'",[])?;
-            Ok(())
-        }).unwrap();
-        assert!(QueueService::completed_plan_copy(&state,"source").is_err());
-        state.lock().unwrap();fs::remove_dir_all(directory).unwrap();
+        let draft = QueueService::completed_plan_copy(&state, "source").unwrap();
+        assert_eq!(draft["accountId"], "account");
+        assert_eq!(draft["planNumber"], 29);
+        assert_eq!(draft["plan"]["inputs"]["ansible"]["account"], "deployment");
+        state
+            .with_connection(|db| {
+                let count: i64 =
+                    db.query_row("SELECT COUNT(*) FROM deployment_plans", [], |r| r.get(0))?;
+                assert_eq!(count, 1);
+                let original: String = db.query_row(
+                    "SELECT definition_yaml FROM deployment_plans WHERE id='source'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(original, definition);
+                db.execute(
+                    "UPDATE deployment_plans SET status='running' WHERE id='source'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(QueueService::completed_plan_copy(&state, "source").is_err());
+        state.lock().unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn per_host_queries_follow_each_deploy_before_next_host_and_before_reports() {
         let mut input = plan_input();
-        input.inputs.olam.steps.insert(1, serde_yaml::from_str(r#"
+        input.inputs.olam.steps.insert(
+            1,
+            serde_yaml::from_str(
+                r#"
 name: Check version
 type: thanos_query
 query: 'metric{instance=~"${DEPLOY_HOST_REGEX}"}'
-"#).unwrap());
+"#,
+            )
+            .unwrap(),
+        );
         let mut process = process_config(json!([
             {"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]},
             {"name":"Report", "driver":"jira", "action":"update", "report":{"scope":"plan","comment_template":"Done"}}
@@ -1860,19 +2265,41 @@ query: 'metric{instance=~"${DEPLOY_HOST_REGEX}"}'
         assert_eq!(jobs.len(), 13); // Four deploy/check pairs, four more deployments, report.
         for index in (0..8).step_by(2) {
             assert_eq!(jobs[index].driver, "olam");
-            assert_eq!(jobs[index+1].driver, "thanos");
-            assert_eq!(jobs[index].target, jobs[index+1].target);
+            assert_eq!(jobs[index + 1].driver, "thanos");
+            assert_eq!(jobs[index].target, jobs[index + 1].target);
         }
         assert!(jobs[8..12].iter().all(|j| j.driver == "olam"));
         assert_eq!(jobs[12].driver, "jira");
-        input.inputs.olam.steps[1].query = Some(r#"metric{instance=~"${DEPLOY_HOST_REGEX}",version="${DEPLOY_IMAGE_VERSION}"}"#.into());
+        input.inputs.olam.steps[1].query = Some(
+            r#"metric{instance=~"${DEPLOY_HOST_REGEX}",version="${DEPLOY_IMAGE_VERSION}"}"#.into(),
+        );
         let dynamic = generate_jobs(&input, &process).unwrap();
-        assert!(dynamic[1].payload.as_deref().unwrap().contains("${DEPLOY_IMAGE_VERSION}"));
+        assert!(
+            dynamic[1]
+                .payload
+                .as_deref()
+                .unwrap()
+                .contains("${DEPLOY_IMAGE_VERSION}")
+        );
         validate_thanos_query_template(r#"metric{version="${DEPLOY_IMAGE_VERSION}"}"#).unwrap();
         assert!(validate_thanos_query_template("${DEPLOY_IMAGE_VERSION}").is_err());
-        assert!(build_thanos_jobs(&input.inputs.olam.steps[1], &input.inputs.olam.targets, &process, true, None).is_err());
+        assert!(
+            build_thanos_jobs(
+                &input.inputs.olam.steps[1],
+                &input.inputs.olam.targets,
+                &process,
+                true,
+                None
+            )
+            .is_err()
+        );
         input.inputs.olam.steps[1].query = Some("vector(1)".into());
-        assert!(generate_jobs(&input, &process).unwrap_err().to_string().contains("DEPLOY_HOST_REGEX"));
+        assert!(
+            generate_jobs(&input, &process)
+                .unwrap_err()
+                .to_string()
+                .contains("DEPLOY_HOST_REGEX")
+        );
         process["details"].as_object_mut().unwrap().remove("thanos");
         assert!(generate_jobs(&input, &process).is_err());
     }
@@ -1880,7 +2307,9 @@ query: 'metric{instance=~"${DEPLOY_HOST_REGEX}"}'
     #[test]
     fn query_steps_reject_empty_queries_unknown_types_and_ambiguous_process_order() {
         let mut input = plan_input();
-        let mut process = process_config(json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]}]));
+        let mut process = process_config(
+            json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]}]),
+        );
         process["details"]["thanos"] = json!({"url":"https://thanos.example.test","timeout_seconds":300,"interval_seconds":30});
         input.inputs.olam.steps[0].kind = "thanos_query".into();
         assert!(generate_jobs(&input, &process).is_err());
@@ -1905,16 +2334,29 @@ type: thanos_query
 expected_version: 1.97.0
 query: '(count(exporter_info{region="${DEPLOY_REGION}",version="${EXPECTED_VERSION}"}) or vector(0)) > bool 0'
 "#).unwrap());
-        let mut process = process_config(json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]}]));
+        let mut process = process_config(
+            json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]}]),
+        );
         process["details"]["thanos"] = json!({"url":"https://thanos.example.test","timeout_seconds":300,"interval_seconds":30,"region_map":{"west":"west_staging"}});
         let jobs = generate_jobs(&input, &process).unwrap();
         assert_eq!(jobs.len(), 6);
-        for (index, region) in [(2,"west_staging"),(3,"east")] {
+        for (index, region) in [(2, "west_staging"), (3, "east")] {
             assert_eq!(jobs[index].driver, "thanos");
             assert_eq!(jobs[index].target.as_deref(), Some(region));
-            let payload: JsonValue = serde_json::from_str(jobs[index].payload.as_ref().unwrap()).unwrap();
-            assert!(payload["query"].as_str().unwrap().contains(&format!("region=\"{region}\"")));
-            assert!(payload["query"].as_str().unwrap().contains("version=\"1.97.0\""));
+            let payload: JsonValue =
+                serde_json::from_str(jobs[index].payload.as_ref().unwrap()).unwrap();
+            assert!(
+                payload["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("region=\"{region}\""))
+            );
+            assert!(
+                payload["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("version=\"1.97.0\"")
+            );
             assert!(!payload["query"].as_str().unwrap().contains("${"));
         }
         assert!(jobs[..2].iter().all(|j| j.driver == "olam"));
@@ -1925,11 +2367,18 @@ query: '(count(exporter_info{region="${DEPLOY_REGION}",version="${EXPECTED_VERSI
         process["details"]["thanos"]["region_map"] = json!({"west":false});
         assert!(generate_jobs(&input, &process).is_err());
         process["details"]["thanos"]["region_map"] = json!({"west":"shared", "east":"shared"});
-        assert_eq!(generate_jobs(&input, &process).unwrap().iter().filter(|j| j.driver == "thanos").count(), 1);
+        assert_eq!(
+            generate_jobs(&input, &process)
+                .unwrap()
+                .iter()
+                .filter(|j| j.driver == "thanos")
+                .count(),
+            1
+        );
         input.inputs.olam.targets._sites.clear();
         assert!(generate_jobs(&input, &process).is_err());
         input.inputs.olam.targets._sites = vec!["west".into()];
-        input.inputs.olam.steps.swap(0,1);
+        input.inputs.olam.steps.swap(0, 1);
         assert!(generate_jobs(&input, &process).is_err());
     }
 
@@ -1944,22 +2393,41 @@ query: '(count(exporter_info{region="${DEPLOY_REGION}",version="${EXPECTED_VERSI
             INSERT INTO deployment_jobs VALUES('check-one','plan',2,'running');
             INSERT INTO deployment_jobs VALUES('deploy-two','plan',3,'queued');
         ").unwrap();
-        control_job(&connection,"check-one","fail").unwrap();
-        let status: String = connection.query_row("SELECT status FROM deployment_plans WHERE id='plan'",[],|row|row.get(0)).unwrap();
-        assert_eq!(status,"failed");
-        assert!(control_job(&connection,"deploy-two","start").unwrap_err().to_string().contains("every previous job"));
-        let next_status: String = connection.query_row("SELECT status FROM deployment_jobs WHERE id='deploy-two'",[],|row|row.get(0)).unwrap();
-        assert_eq!(next_status,"queued");
+        control_job(&connection, "check-one", "fail").unwrap();
+        let status: String = connection
+            .query_row(
+                "SELECT status FROM deployment_plans WHERE id='plan'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "failed");
+        assert!(
+            control_job(&connection, "deploy-two", "start")
+                .unwrap_err()
+                .to_string()
+                .contains("every previous job")
+        );
+        let next_status: String = connection
+            .query_row(
+                "SELECT status FROM deployment_jobs WHERE id='deploy-two'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(next_status, "queued");
     }
 
     #[test]
     fn per_host_checks_use_only_that_hosts_site_and_escape_its_instance_regex() {
         let mut input = plan_input();
         input.inputs.olam.targets.roles = vec!["exporter".into()];
-        input.inputs.olam.targets.hosts = vec!["one.example.test".into(), "two.example.test".into()];
-        input.inputs.olam.targets._sites = vec!["west".into(),"east".into()];
+        input.inputs.olam.targets.hosts =
+            vec!["one.example.test".into(), "two.example.test".into()];
+        input.inputs.olam.targets._sites = vec!["west".into(), "east".into()];
         input.inputs.olam.targets.host_sites = std::collections::BTreeMap::from([
-            ("one.example.test".into(),"west".into()), ("two.example.test".into(),"east".into())
+            ("one.example.test".into(), "west".into()),
+            ("two.example.test".into(), "east".into()),
         ]);
         input.inputs.olam.steps.truncate(1);
         input.inputs.olam.steps.push(serde_yaml::from_str(r#"
@@ -1968,34 +2436,60 @@ type: thanos_query
 expected_version: 1.97.0
 query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",version="${EXPECTED_VERSION}"}'
 "#).unwrap());
-        let mut process = process_config(json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]}]));
+        let mut process = process_config(
+            json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]}]),
+        );
         process["details"]["thanos"] = json!({"url":"https://thanos.example.test","timeout_seconds":300,"interval_seconds":30,"region_map":{"west":"west_staging"}});
-        let jobs = generate_jobs(&input,&process).unwrap();
-        assert_eq!(jobs.iter().map(|j| j.driver.as_str()).collect::<Vec<_>>(),vec!["olam","thanos","olam","thanos"]);
-        for (index, host, region) in [(1,"one.example.test","west_staging"),(3,"two.example.test","east")] {
-            assert_eq!(jobs[index].target.as_deref(),Some(host));
-            let payload: JsonValue = serde_json::from_str(jobs[index].payload.as_deref().unwrap()).unwrap();
+        let jobs = generate_jobs(&input, &process).unwrap();
+        assert_eq!(
+            jobs.iter().map(|j| j.driver.as_str()).collect::<Vec<_>>(),
+            vec!["olam", "thanos", "olam", "thanos"]
+        );
+        for (index, host, region) in [
+            (1, "one.example.test", "west_staging"),
+            (3, "two.example.test", "east"),
+        ] {
+            assert_eq!(jobs[index].target.as_deref(), Some(host));
+            let payload: JsonValue =
+                serde_json::from_str(jobs[index].payload.as_deref().unwrap()).unwrap();
             let query = payload["query"].as_str().unwrap();
             assert!(query.contains(&format!("region=\"{region}\"")));
             assert!(query.contains("version=\"1.97.0\""));
-            assert!(query.contains(&host.replace('.',r"\\.")));
+            assert!(query.contains(&host.replace('.', r"\\.")));
             assert!(!query.contains("${"));
         }
         input.inputs.olam.targets.host_sites.clear();
-        assert!(generate_jobs(&input,&process).unwrap_err().to_string().contains("host_sites"));
+        assert!(
+            generate_jobs(&input, &process)
+                .unwrap_err()
+                .to_string()
+                .contains("host_sites")
+        );
     }
 
     #[test]
     fn thanos_placeholder_resolution_escapes_values_and_rejects_unknown_or_raw_tokens() {
         let query = r#"metric{region="${DEPLOY_REGION}",version="${EXPECTED_VERSION}"}"#;
-        let resolved = resolve_thanos_query(query, Some("west"), Some("v\"\\\nnext"), None).unwrap();
+        let resolved =
+            resolve_thanos_query(query, Some("west"), Some("v\"\\\nnext"), None).unwrap();
         assert_eq!(resolved, r#"metric{region="west",version="v\"\\\nnext"}"#);
-        for invalid in ["${EXPECTED_VERSION}", r#"metric{v="${UNKNOWN}"}"#, r#"metric{v="${EXPECTED_VERSION}"#,
-            "metric{v='\"${EXPECTED_VERSION}\"'}", "metric{v=`\"${EXPECTED_VERSION}\"`}"] {
-            assert!(resolve_thanos_query(invalid,None,Some("1"),None).is_err(), "{invalid}");
+        for invalid in [
+            "${EXPECTED_VERSION}",
+            r#"metric{v="${UNKNOWN}"}"#,
+            r#"metric{v="${EXPECTED_VERSION}"#,
+            "metric{v='\"${EXPECTED_VERSION}\"'}",
+            "metric{v=`\"${EXPECTED_VERSION}\"`}",
+        ] {
+            assert!(
+                resolve_thanos_query(invalid, None, Some("1"), None).is_err(),
+                "{invalid}"
+            );
         }
-        assert!(resolve_thanos_query(query,None,Some("1"),None).is_err());
-        assert_eq!(resolve_thanos_query("vector(1)",None,None,None).unwrap(), "vector(1)");
+        assert!(resolve_thanos_query(query, None, Some("1"), None).is_err());
+        assert_eq!(
+            resolve_thanos_query("vector(1)", None, None, None).unwrap(),
+            "vector(1)"
+        );
     }
 
     #[test]
@@ -2008,21 +2502,28 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
             "payload_defaults":{"ENVIRONMENT":"devcorp"}}},
             "steps":[{"name":"Deploy Ansible", "driver":"container", "action":"deploy", "workflow":["validate","approve","deploy"]}]});
         let jobs = generate_jobs(&input, &config).unwrap();
-        assert_eq!(jobs.len(),4);
-        for job in &jobs { assert_eq!(job.driver,"container"); assert_eq!(job.action,"validate_deploy");
-            let payload:JsonValue=serde_json::from_str(job.payload.as_ref().unwrap()).unwrap();
-            assert_eq!(payload["_container_sites"],json!(["phx"]));
-            assert_eq!(payload["ansible_password"],"$encrypted$");
+        assert_eq!(jobs.len(), 4);
+        for job in &jobs {
+            assert_eq!(job.driver, "container");
+            assert_eq!(job.action, "validate_deploy");
+            let payload: JsonValue = serde_json::from_str(job.payload.as_ref().unwrap()).unwrap();
+            assert_eq!(payload["_container_sites"], json!(["phx"]));
+            assert_eq!(payload["ansible_password"], "$encrypted$");
         }
-        input.inputs.olam.targets.job_mode=Some(OlamJobMode::Together);
-        let jobs=generate_jobs(&input,&config).unwrap(); assert_eq!(jobs.len(),2);
-        let payload:JsonValue=serde_json::from_str(jobs[0].payload.as_ref().unwrap()).unwrap();
-        assert_eq!(payload["ansible_limit"],json!(["host-1","host-2"]));
-        let yaml="plan_name: Test\nprocess: Devcorp - Test\ninputs:\n  ansible:\n    strategy: linear\n    account: deploy\n    targets: {sites: [phx], roles: [apache_kafka], hosts: [host-1]}\n    steps: [{name: Test}]\n";
-        let input:PlanInput=serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(generate_jobs(&input,&config).unwrap().len(),1);
-        let mut invalid=config.clone();invalid["steps"][0].as_object_mut().unwrap().remove("workflow");
-        assert!(generate_jobs(&input,&invalid).is_err());
+        input.inputs.olam.targets.job_mode = Some(OlamJobMode::Together);
+        let jobs = generate_jobs(&input, &config).unwrap();
+        assert_eq!(jobs.len(), 2);
+        let payload: JsonValue = serde_json::from_str(jobs[0].payload.as_ref().unwrap()).unwrap();
+        assert_eq!(payload["ansible_limit"], json!(["host-1", "host-2"]));
+        let yaml = "plan_name: Test\nprocess: Devcorp - Test\ninputs:\n  ansible:\n    strategy: linear\n    account: deploy\n    targets: {sites: [phx], roles: [apache_kafka], hosts: [host-1]}\n    steps: [{name: Test}]\n";
+        let input: PlanInput = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(generate_jobs(&input, &config).unwrap().len(), 1);
+        let mut invalid = config.clone();
+        invalid["steps"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("workflow");
+        assert!(generate_jobs(&input, &invalid).is_err());
     }
 
     #[test]
@@ -2034,7 +2535,9 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
         validate_input(&input).unwrap();
         validate_olam_input(&input).unwrap();
         assert_eq!(input.inputs.cx.as_ref().unwrap().request, "000001-000002");
-        let config = process_config(json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["validate", "approve", "deploy"]}]));
+        let config = process_config(
+            json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["validate", "approve", "deploy"]}]),
+        );
         let jobs = generate_jobs(&input, &config).unwrap();
         assert_eq!(jobs.len(), 2);
         assert!(jobs[0].name.ends_with("Phase two"));
@@ -2134,19 +2637,51 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
         ]));
         for (jira, cx) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut input = plan_input();
-            if !jira { input.inputs.jira = None; }
-            if !cx { input.inputs.cx = None; }
+            if !jira {
+                input.inputs.jira = None;
+            }
+            if !cx {
+                input.inputs.cx = None;
+            }
             let jobs = generate_jobs(&input, &config).unwrap();
             assert_eq!(jobs.iter().filter(|job| job.driver == "olam").count(), 8);
-            assert_eq!(jobs.iter().filter(|job| job.driver == "jira").count(), if jira { 2 } else { 0 });
-            assert_eq!(jobs.iter().filter(|job| job.driver == "cx").count(), if cx { 2 } else { 0 });
-            let payload: JsonValue = serde_json::from_str(jobs.iter().find(|job| job.driver == "olam").unwrap().payload.as_ref().unwrap()).unwrap();
-            assert_eq!(payload.get("ticket_system").and_then(JsonValue::as_str), if cx { Some("CX") } else if jira { Some("JIRA") } else { None });
+            assert_eq!(
+                jobs.iter().filter(|job| job.driver == "jira").count(),
+                if jira { 2 } else { 0 }
+            );
+            assert_eq!(
+                jobs.iter().filter(|job| job.driver == "cx").count(),
+                if cx { 2 } else { 0 }
+            );
+            let payload: JsonValue = serde_json::from_str(
+                jobs.iter()
+                    .find(|job| job.driver == "olam")
+                    .unwrap()
+                    .payload
+                    .as_ref()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                payload.get("ticket_system").and_then(JsonValue::as_str),
+                if cx {
+                    Some("CX")
+                } else if jira {
+                    Some("JIRA")
+                } else {
+                    None
+                }
+            );
         }
         let mut input = plan_input();
         input.inputs.jira.as_mut().unwrap().issue = " ".into();
         input.inputs.cx.as_mut().unwrap().request = " ".into();
-        assert!(generate_jobs(&input, &config).unwrap().iter().all(|job| job.driver == "olam"));
+        assert!(
+            generate_jobs(&input, &config)
+                .unwrap()
+                .iter()
+                .all(|job| job.driver == "olam")
+        );
     }
 
     #[test]
@@ -2194,7 +2729,9 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
 
     #[test]
     fn parallel_regions_validate_grouping_and_inventory_mapping_without_changing_job_payloads() {
-        let config = process_config(json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]}]));
+        let config = process_config(
+            json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["approve","deploy"]}]),
+        );
         let mut input = plan_input();
         input.inputs.olam.targets.roles = vec!["service".into()];
         input.inputs.olam.targets.hosts = vec!["host-1".into(), "host-2".into()];
@@ -2203,10 +2740,17 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
         input.inputs.olam.parallel_regions = Some(3);
         assert!(generate_jobs(&input, &config).is_err());
         input.inputs.olam.targets._sites = vec!["west".into(), "east".into()];
-        input.inputs.olam.targets.host_sites = [("host-1".into(),"west".into()),("host-2".into(),"east".into())].into();
+        input.inputs.olam.targets.host_sites = [
+            ("host-1".into(), "west".into()),
+            ("host-2".into(), "east".into()),
+        ]
+        .into();
         let parallel = generate_jobs(&input, &config).unwrap();
-        assert_eq!(linear.len(),parallel.len());
-        for (a,b) in linear.iter().zip(&parallel) { assert_eq!(a.payload,b.payload); assert_eq!(a.target,b.target); }
+        assert_eq!(linear.len(), parallel.len());
+        for (a, b) in linear.iter().zip(&parallel) {
+            assert_eq!(a.payload, b.payload);
+            assert_eq!(a.target, b.target);
+        }
         input.inputs.olam.targets.job_mode = Some(OlamJobMode::Together);
         assert!(generate_jobs(&input, &config).is_err());
         input.inputs.olam.parallel_regions = Some(0);
@@ -2215,7 +2759,9 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
 
     #[test]
     fn explicit_job_mode_splits_hosts_or_combines_them_per_step() {
-        let config = process_config(json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["validate","approve","deploy"]}]));
+        let config = process_config(
+            json!([{"name":"Deploy", "driver":"olam", "action":"deploy", "workflow":["validate","approve","deploy"]}]),
+        );
         let mut input = plan_input();
         input.inputs.olam.targets.roles = vec!["service".into()];
         input.inputs.olam.targets.hosts = vec!["host-1".into(), "host-2".into(), "host-3".into()];
@@ -2223,7 +2769,10 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
         let separate = generate_jobs(&input, &config).unwrap();
         assert_eq!(separate.len(), 6);
         for (index, job) in separate.iter().enumerate() {
-            assert_eq!(job.target.as_deref(), Some(["host-1", "host-2", "host-3"][index % 3]));
+            assert_eq!(
+                job.target.as_deref(),
+                Some(["host-1", "host-2", "host-3"][index % 3])
+            );
             let payload: JsonValue = serde_json::from_str(job.payload.as_ref().unwrap()).unwrap();
             assert_eq!(payload["ansible_limit"].as_array().unwrap().len(), 1);
             assert_eq!(payload["VERSION"], if index < 3 { "1" } else { "2" });
@@ -2233,17 +2782,26 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
         assert_eq!(together.len(), 2);
         for job in together {
             let payload: JsonValue = serde_json::from_str(job.payload.as_ref().unwrap()).unwrap();
-            assert_eq!(payload["ansible_limit"], json!(["host-1","host-2","host-3"]));
+            assert_eq!(
+                payload["ansible_limit"],
+                json!(["host-1", "host-2", "host-3"])
+            );
         }
         input.inputs.olam.targets.hosts = vec!["host-1".into(), "host-3".into()];
         let partial = generate_jobs(&input, &config).unwrap();
         assert_eq!(partial.len(), 2);
-        let payload: JsonValue = serde_json::from_str(partial[0].payload.as_ref().unwrap()).unwrap();
-        assert_eq!(payload["ansible_limit"], json!(["host-1","host-3"]));
+        let payload: JsonValue =
+            serde_json::from_str(partial[0].payload.as_ref().unwrap()).unwrap();
+        assert_eq!(payload["ansible_limit"], json!(["host-1", "host-3"]));
         input.inputs.olam.targets.hosts.clear();
         input.inputs.olam.targets.inventory_groups = vec!["site-group".into()];
         input.inputs.olam.targets.job_mode = Some(OlamJobMode::PerHost);
-        assert!(validate_olam_input(&input).unwrap_err().to_string().contains("Per-host"));
+        assert!(
+            validate_olam_input(&input)
+                .unwrap_err()
+                .to_string()
+                .contains("Per-host")
+        );
         assert!(serde_yaml::from_str::<PlanInput>("plan_name: Test\nprocess: Deploy\ninputs:\n  olam:\n    targets:\n      job_mode: invalid").is_err());
     }
 
@@ -2448,7 +3006,11 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
         assert!(submission.approve_all);
         assert!(QueueService::snapshot(&state).unwrap().plans[0].approve_all);
         QueueService::set_approve_all(&state, &plan_id, false).unwrap();
-        assert!(!QueueService::agent_submission(&state, &plan_id, None).unwrap().approve_all);
+        assert!(
+            !QueueService::agent_submission(&state, &plan_id, None)
+                .unwrap()
+                .approve_all
+        );
         assert!(submission.jobs[0].disabled);
         assert!(!submission.jobs[1].disabled);
         assert_ne!(submission.jobs[0].id, job_id);
@@ -2658,11 +3220,12 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
 
     #[test]
     fn successful_plans_can_be_archived_without_changing_jobs_and_survive_workspace_reopen() {
-        let directory = std::env::temp_dir().join(format!("gt-archive-{}",Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("gt-archive-{}", Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
         let password = "archive test password";
         let state = WorkspaceState::default();
-        WorkspaceService::create(&state,directory.to_string_lossy().into_owned(),password).unwrap();
+        WorkspaceService::create(&state, directory.to_string_lossy().into_owned(), password)
+            .unwrap();
         let definition = "plan_name: Release\nprocess: Deploy\ninputs: {olam: {account: deploy}}\n";
         state.with_connection(|db| {
             db.execute("INSERT INTO deployment_plans(id,name,process_name,definition_yaml,status,plan_number) VALUES('success','Release','Deploy',?1,'completed',1)",[definition])?;
@@ -2670,30 +3233,101 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
             db.execute("INSERT INTO deployment_plans(id,name,process_name,definition_yaml,status,plan_number) VALUES('empty','Empty','Deploy','{}','completed',2)",[])?;
             Ok(())
         }).unwrap();
-        assert!(QueueService::archive(&state,"empty").is_err());
-        for (plan,job) in [("running","completed"),("queued","completed"),("failed","completed"),("stopped","completed"),("awaiting_approval","completed"),("completed","failed"),("completed","queued")] {
-            state.with_connection(|db| { db.execute("UPDATE deployment_plans SET status=?1 WHERE id='success'",[plan])?;db.execute("UPDATE deployment_jobs SET status=?1 WHERE id='job'",[job])?;Ok(()) }).unwrap();
-            assert!(QueueService::archive(&state,"success").is_err());
+        assert!(QueueService::archive(&state, "empty").is_err());
+        for (plan, job) in [
+            ("running", "completed"),
+            ("queued", "completed"),
+            ("failed", "completed"),
+            ("stopped", "completed"),
+            ("awaiting_approval", "completed"),
+            ("completed", "failed"),
+            ("completed", "queued"),
+        ] {
+            state
+                .with_connection(|db| {
+                    db.execute(
+                        "UPDATE deployment_plans SET status=?1 WHERE id='success'",
+                        [plan],
+                    )?;
+                    db.execute("UPDATE deployment_jobs SET status=?1 WHERE id='job'", [job])?;
+                    Ok(())
+                })
+                .unwrap();
+            assert!(QueueService::archive(&state, "success").is_err());
         }
-        state.with_connection(|db| {db.execute("UPDATE deployment_plans SET status='completed' WHERE id='success'",[])?;db.execute("UPDATE deployment_jobs SET status='completed' WHERE id='job'",[])?;Ok(())}).unwrap();
-        let before = serde_json::to_value(QueueService::snapshot(&state).unwrap().plans.into_iter().find(|plan|plan.id=="success").unwrap()).unwrap();
-        QueueService::archive(&state,"success").unwrap();QueueService::archive(&state,"success").unwrap();
-        let mut after = serde_json::to_value(QueueService::snapshot(&state).unwrap().plans.into_iter().find(|plan|plan.id=="success").unwrap()).unwrap();
-        assert_eq!(after["archived"],true);after["archived"]=json!(false);assert_eq!(after,before,"archiving must retain status, payload and logs");
-        assert!(QueueService::prepare_plan_start(&state,"success",true).is_err());
-        assert!(QueueService::update(&state,"success","invalid YAML".into()).is_err());
-        assert!(QueueService::control(&state,"job","job","restart").is_err());
-        assert!(QueueService::agent_submission(&state,"success",None).is_err());
-        assert_eq!(QueueService::completed_plan_copy(&state,"success").unwrap()["plan"]["plan_name"],"Release");
+        state
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE deployment_plans SET status='completed' WHERE id='success'",
+                    [],
+                )?;
+                db.execute(
+                    "UPDATE deployment_jobs SET status='completed' WHERE id='job'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let before = serde_json::to_value(
+            QueueService::snapshot(&state)
+                .unwrap()
+                .plans
+                .into_iter()
+                .find(|plan| plan.id == "success")
+                .unwrap(),
+        )
+        .unwrap();
+        QueueService::archive(&state, "success").unwrap();
+        QueueService::archive(&state, "success").unwrap();
+        let mut after = serde_json::to_value(
+            QueueService::snapshot(&state)
+                .unwrap()
+                .plans
+                .into_iter()
+                .find(|plan| plan.id == "success")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after["archived"], true);
+        after["archived"] = json!(false);
+        assert_eq!(
+            after, before,
+            "archiving must retain status, payload and logs"
+        );
+        assert!(QueueService::prepare_plan_start(&state, "success", true).is_err());
+        assert!(QueueService::update(&state, "success", "invalid YAML".into()).is_err());
+        assert!(QueueService::control(&state, "job", "job", "restart").is_err());
+        assert!(QueueService::agent_submission(&state, "success", None).is_err());
+        assert_eq!(
+            QueueService::completed_plan_copy(&state, "success").unwrap()["plan"]["plan_name"],
+            "Release"
+        );
         let set:AgentJobSetStatus=serde_json::from_value(json!({"id":"success","name":"Release","processName":"Deploy","planDefinition":definition,"processDefinition":"{}","status":"completed","jobs":[{"id":"job","sequence":1,"name":"Check","driver":"jira","action":"validate","target":"APP-1","details":"Saved details","payload":"{}","status":"completed","log":"Saved log"}]})).unwrap();
-        QueueService::synchronize_job_sets(&state,&[set]).unwrap();
-        assert!(QueueService::summary_snapshot(&state).unwrap().plans.iter().find(|plan|plan.id=="success").unwrap().archived);
-        state.lock().unwrap();WorkspaceService::unlock(&state,directory.to_string_lossy().into_owned(),password).unwrap();
-        let reopened=QueueService::snapshot(&state).unwrap();let plan=reopened.plans.iter().find(|plan|plan.id=="success").unwrap();
-        assert!(plan.archived);assert_eq!(plan.jobs[0].log,"Saved log");
-        QueueService::delete(&state,"success").unwrap();
+        QueueService::synchronize_job_sets(&state, &[set]).unwrap();
+        assert!(
+            QueueService::summary_snapshot(&state)
+                .unwrap()
+                .plans
+                .iter()
+                .find(|plan| plan.id == "success")
+                .unwrap()
+                .archived
+        );
+        state.lock().unwrap();
+        WorkspaceService::unlock(&state, directory.to_string_lossy().into_owned(), password)
+            .unwrap();
+        let reopened = QueueService::snapshot(&state).unwrap();
+        let plan = reopened
+            .plans
+            .iter()
+            .find(|plan| plan.id == "success")
+            .unwrap();
+        assert!(plan.archived);
+        assert_eq!(plan.jobs[0].log, "Saved log");
+        QueueService::delete(&state, "success").unwrap();
         state.with_connection(|db| { let markers:i64=db.query_row("SELECT COUNT(*) FROM workspace_metadata WHERE key='deployment_plan_archived:success'",[],|row|row.get(0))?;assert_eq!(markers,0);Ok(()) }).unwrap();
-        state.lock().unwrap();fs::remove_dir_all(directory).unwrap();
+        state.lock().unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -2701,7 +3335,12 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
         let directory = std::env::temp_dir().join(format!("gt-queue-poll-{}", Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
         let state = WorkspaceState::default();
-        WorkspaceService::create(&state, directory.to_string_lossy().into_owned(), "queue test password").unwrap();
+        WorkspaceService::create(
+            &state,
+            directory.to_string_lossy().into_owned(),
+            "queue test password",
+        )
+        .unwrap();
         state.with_connection(|db| {
             db.execute("INSERT INTO deployment_plans(id,name,process_name,definition_yaml,plan_number) VALUES('plan','Upgrade','Deploy','{}',1)",[])?;
             for (id,sequence) in [("one",1),("two",2)] {
@@ -2716,34 +3355,73 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
                 {"id":"two","sequence":2,"name":"Report","driver":"jira","action":"update","target":"APP-1","details":"Pending","payload":"{}","status":"queued","log":""}
             ]
         })).unwrap();
-        let changes = || state.with_connection(|db| db.query_row("SELECT total_changes()",[],|row|row.get::<_,i64>(0))).unwrap();
+        let changes = || {
+            state
+                .with_connection(|db| {
+                    db.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))
+                })
+                .unwrap()
+        };
         QueueService::synchronize_job_sets(&state, std::slice::from_ref(&set)).unwrap();
         let before = changes();
         QueueService::synchronize_job_sets(&state, std::slice::from_ref(&set)).unwrap();
-        assert_eq!(changes(), before, "an unchanged Agent snapshot must not write rows");
+        assert_eq!(
+            changes(),
+            before,
+            "an unchanged Agent snapshot must not write rows"
+        );
         let summary = QueueService::summary_snapshot(&state).unwrap();
         assert!(summary.plans[0].jobs.iter().all(|job| job.log.is_empty()));
         assert!(summary.plans[0].jobs[0].report_unconfirmed);
         let full = QueueService::snapshot(&state).unwrap();
-        assert!(serde_json::to_vec(&summary).unwrap().len() * 10 < serde_json::to_vec(&full).unwrap().len());
-        let first = QueueService::log_chunk(&state,"plan",Some("one"),0,None).unwrap();
-        assert!(first.reset); assert_eq!(first.text, set.jobs[0].log);
-        let same = QueueService::log_chunk(&state,"plan",Some("one"),first.total_bytes,Some(&first.hash)).unwrap();
-        assert!(!same.reset); assert!(same.text.is_empty());
+        assert!(
+            serde_json::to_vec(&summary).unwrap().len() * 10
+                < serde_json::to_vec(&full).unwrap().len()
+        );
+        let first = QueueService::log_chunk(&state, "plan", Some("one"), 0, None).unwrap();
+        assert!(first.reset);
+        assert_eq!(first.text, set.jobs[0].log);
+        let same = QueueService::log_chunk(
+            &state,
+            "plan",
+            Some("one"),
+            first.total_bytes,
+            Some(&first.hash),
+        )
+        .unwrap();
+        assert!(!same.reset);
+        assert!(same.text.is_empty());
         set.jobs[0].log.push_str("új sor\n");
         let before = changes();
-        QueueService::synchronize_job_sets(&state,std::slice::from_ref(&set)).unwrap();
-        assert_eq!(changes(),before+1,"only the changed job is written");
-        let appended = QueueService::log_chunk(&state,"plan",Some("one"),first.total_bytes,Some(&first.hash)).unwrap();
-        assert!(!appended.reset); assert_eq!(appended.text,"új sor\n");
+        QueueService::synchronize_job_sets(&state, std::slice::from_ref(&set)).unwrap();
+        assert_eq!(changes(), before + 1, "only the changed job is written");
+        let appended = QueueService::log_chunk(
+            &state,
+            "plan",
+            Some("one"),
+            first.total_bytes,
+            Some(&first.hash),
+        )
+        .unwrap();
+        assert!(!appended.reset);
+        assert_eq!(appended.text, "új sor\n");
         set.jobs[0].log = "replacement log".into();
-        QueueService::synchronize_job_sets(&state,std::slice::from_ref(&set)).unwrap();
-        let replacement = QueueService::log_chunk(&state,"plan",Some("one"),appended.total_bytes,Some(&appended.hash)).unwrap();
-        assert!(replacement.reset); assert_eq!(replacement.text,"replacement log");
-        let plan = QueueService::log_chunk(&state,"plan",None,0,None).unwrap();
-        assert_eq!(plan.text,"[1] Report — APP-1\nreplacement log");
-        assert!(QueueService::log_chunk(&state,"other",Some("one"),0,None).is_err());
-        state.lock().unwrap(); fs::remove_dir_all(directory).unwrap();
+        QueueService::synchronize_job_sets(&state, std::slice::from_ref(&set)).unwrap();
+        let replacement = QueueService::log_chunk(
+            &state,
+            "plan",
+            Some("one"),
+            appended.total_bytes,
+            Some(&appended.hash),
+        )
+        .unwrap();
+        assert!(replacement.reset);
+        assert_eq!(replacement.text, "replacement log");
+        let plan = QueueService::log_chunk(&state, "plan", None, 0, None).unwrap();
+        assert_eq!(plan.text, "[1] Report — APP-1\nreplacement log");
+        assert!(QueueService::log_chunk(&state, "other", Some("one"), 0, None).is_err());
+        state.lock().unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -2829,7 +3507,10 @@ query: 'metric{region="${DEPLOY_REGION}",instance=~"${DEPLOY_HOST_REGEX}",versio
         let summary = QueueService::summary_snapshot(&state).unwrap();
         assert!(summary.plans[0].jobs[0].olam_monitoring_retry);
         assert!(summary.plans[0].jobs[0].log.is_empty());
-        assert_eq!(summary.plans[0].jobs[0].details, "Deployment status unknown · Job #137");
+        assert_eq!(
+            summary.plans[0].jobs[0].details,
+            "Deployment status unknown · Job #137"
+        );
         // Older Agents have no ID fields. Only use log IDs from the matching phase.
         set.jobs[0].validation_job_id = None;
         set.jobs[0].deployment_job_id = None;
@@ -2936,7 +3617,12 @@ inputs:
         assert_eq!(snapshot.plans.len(), 1);
         assert_eq!(snapshot.plans[0].id, created_id);
         assert_eq!(snapshot.plans[0].status, "queued");
-        assert!(snapshot.plans[0].jobs.iter().all(|job| job.status == "queued"));
+        assert!(
+            snapshot.plans[0]
+                .jobs
+                .iter()
+                .all(|job| job.status == "queued")
+        );
         assert_eq!(snapshot.plans[0].jobs.len(), 8);
         assert_eq!(snapshot.plans[0].jobs[0].name, "Validate Jira");
         assert_eq!(
@@ -3055,7 +3741,8 @@ inputs:
     fn query_set_is_one_gate_per_host_before_the_next_deployment() {
         let mut input = plan_input();
         input.inputs.olam.targets.roles = vec!["kafka".into()];
-        input.inputs.olam.targets.hosts = vec!["one.example.test".into(),"two.example.test".into()];
+        input.inputs.olam.targets.hosts =
+            vec!["one.example.test".into(), "two.example.test".into()];
         input.inputs.olam.targets.inventory_groups.clear();
         input.inputs.olam.targets._sites = vec!["phx".into()];
         input.inputs.olam.targets.job_mode = Some(OlamJobMode::PerHost);
@@ -3067,30 +3754,38 @@ inputs:
         let process = json!({"steps":[{"name":"Deploy","driver":"olam","action":"deploy","workflow":["approve","deploy"]}],
             "details":{"olam":{"account":"deployment","payload_defaults":{"ENVIRONMENT":"test"}},
             "thanos":{"url":"https://thanos.example.test","timeout_seconds":300,"interval_seconds":30,"region_map":{"phx":"phx_icstg"}}}});
-        let jobs = generate_jobs(&input,&process).unwrap();
-        assert_eq!(jobs.iter().map(|j|j.driver.as_str()).collect::<Vec<_>>(),vec!["olam","thanos","olam","thanos"]);
-        for (index,host) in [(1,"one.example.test"),(3,"two.example.test")] {
-            assert_eq!(jobs[index].target.as_deref(),Some(host));
-            let payload: JsonValue = serde_json::from_str(jobs[index].payload.as_deref().unwrap()).unwrap();
-            assert_eq!(payload["checks"][0]["query_context"]["host"],host);
+        let jobs = generate_jobs(&input, &process).unwrap();
+        assert_eq!(
+            jobs.iter().map(|j| j.driver.as_str()).collect::<Vec<_>>(),
+            vec!["olam", "thanos", "olam", "thanos"]
+        );
+        for (index, host) in [(1, "one.example.test"), (3, "two.example.test")] {
+            assert_eq!(jobs[index].target.as_deref(), Some(host));
+            let payload: JsonValue =
+                serde_json::from_str(jobs[index].payload.as_deref().unwrap()).unwrap();
+            assert_eq!(payload["checks"][0]["query_context"]["host"], host);
             assert!(payload["checks"][1]["query_context"]["host"].is_null());
-            assert_eq!(payload["checks"][1]["query_context"]["region"],"phx_icstg");
-            assert_eq!(payload["checks"][1]["min_results"],3);
-            assert_eq!(payload["stable_samples"],3);
+            assert_eq!(payload["checks"][1]["query_context"]["region"], "phx_icstg");
+            assert_eq!(payload["checks"][1]["min_results"], 3);
+            assert_eq!(payload["stable_samples"], 3);
         }
         input.inputs.olam.targets.job_mode = Some(OlamJobMode::Together);
-        assert!(generate_jobs(&input,&process).is_err());
+        assert!(generate_jobs(&input, &process).is_err());
     }
-
 }
 
 // Reconstruct only query bindings from the frozen Plan and Process. Execution
 // statuses, credentials, deployment payloads and job identifiers are untouched.
-pub(super) fn thanos_bindings(definition: &str, process: &str) -> Result<Vec<(i64, String)>, QueueError> {
+pub(super) fn thanos_bindings(
+    definition: &str,
+    process: &str,
+) -> Result<Vec<(i64, String)>, QueueError> {
     let input: PlanInput = serde_yaml::from_str(definition)?;
     let process: JsonValue = serde_json::from_str(process)?;
-    Ok(generate_jobs(&input, &process)?.into_iter().enumerate()
+    Ok(generate_jobs(&input, &process)?
+        .into_iter()
+        .enumerate()
         .filter(|(_, job)| job.driver == "thanos")
-        .filter_map(|(i, job)| job.payload.map(|payload| (i as i64 + 1, payload))).collect())
-
+        .filter_map(|(i, job)| job.payload.map(|payload| (i as i64 + 1, payload)))
+        .collect())
 }

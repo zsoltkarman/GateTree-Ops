@@ -39,6 +39,16 @@ const FIELDS: &[&str] = &[
     "plan_name",
     "plan_number",
     "role",
+    "service",
+    "version",
+    "environment",
+    "regions",
+    "region_count",
+    "host_count",
+    "deployment_count",
+    "deployment_result",
+    "deployment_method",
+    "failed_count",
     "target",
     "ip",
     "datetime",
@@ -206,6 +216,10 @@ fn values(
                 "role".into(),
                 payload["playbook_name"].as_str().unwrap_or("").into(),
             ),
+            (
+                "environment".into(),
+                payload["ENVIRONMENT"].as_str().unwrap_or("").into(),
+            ),
             ("target".into(), job.target.clone().unwrap_or_default()),
             ("ip".into(), ip_from_log(&job.log)),
             (
@@ -227,6 +241,23 @@ fn values(
             ),
             ("step".into(), job.name.clone()),
         ]);
+        let role = payload["playbook_name"].as_str().unwrap_or("");
+        let version = job
+            .target
+            .as_deref()
+            .filter(|_| !role.is_empty())
+            .and_then(|target| super::thanos_version::version_from_log(&job.log, target, role).ok())
+            .unwrap_or_default();
+        values.insert("version".into(), version);
+        values.insert("service".into(), display_name(role));
+        values.insert(
+            "deployment_method".into(),
+            match job.driver.as_str() {
+                "olam" => "OLAM".into(),
+                "container" => "Container".into(),
+                other => other.into(),
+            },
+        );
         let process: Value = serde_json::from_str(&set.process_definition).unwrap_or(Value::Null);
         let url = process
             .pointer("/details/olam/url")
@@ -242,6 +273,140 @@ fn values(
         );
     }
     values
+}
+
+fn display_name(value: &str) -> String {
+    value
+        .split(['_', '-'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn deployment_region(set: &AgentJobSetStatus, job: &AgentJobStatus) -> Option<String> {
+    let target = job.target.as_deref()?;
+    let plan: Value = serde_yaml::from_str(&set.plan_definition).ok()?;
+    ["olam", "ansible"].into_iter().find_map(|input| {
+        plan.pointer(&format!("/inputs/{input}/targets/host_sites"))
+            .and_then(|sites| sites.get(target))
+            .and_then(Value::as_str)
+            .filter(|region| !region.trim().is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn joined(values: impl IntoIterator<Item = String>) -> String {
+    values
+        .into_iter()
+        .filter(|value| !value.trim().is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn add_plan_summary(
+    data: &mut BTreeMap<String, String>,
+    set: &AgentJobSetStatus,
+    preceding: &[&AgentJobStatus],
+    deployments: &[&AgentJobStatus],
+    issue: &str,
+    driver: &str,
+) {
+    let all_deployments: Vec<_> = preceding
+        .iter()
+        .copied()
+        .filter(|job| {
+            matches!(job.driver.as_str(), "olam" | "container")
+                && matches!(job.action.as_str(), "deploy" | "validate_deploy")
+                && job.status != "disabled"
+        })
+        .collect();
+    let completed_hosts = deployments
+        .iter()
+        .filter_map(|job| job.target.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let all_hosts = all_deployments
+        .iter()
+        .filter_map(|job| job.target.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let failed_count = all_deployments
+        .iter()
+        .filter(|job| job.status == "failed")
+        .count();
+    let deployment_values: Vec<_> = deployments
+        .iter()
+        .map(|job| values(set, issue, Some(job), driver))
+        .collect();
+    let regions = deployments
+        .iter()
+        .filter_map(|job| deployment_region(set, job))
+        .collect::<std::collections::BTreeSet<_>>();
+    data.extend([
+        (
+            "role".into(),
+            joined(
+                deployment_values
+                    .iter()
+                    .filter_map(|v| v.get("role").cloned()),
+            ),
+        ),
+        (
+            "service".into(),
+            joined(
+                deployment_values
+                    .iter()
+                    .filter_map(|v| v.get("service").cloned()),
+            ),
+        ),
+        (
+            "version".into(),
+            joined(
+                deployment_values
+                    .iter()
+                    .filter_map(|v| v.get("version").cloned()),
+            ),
+        ),
+        (
+            "environment".into(),
+            joined(
+                deployment_values
+                    .iter()
+                    .filter_map(|v| v.get("environment").cloned()),
+            ),
+        ),
+        (
+            "deployment_method".into(),
+            joined(
+                deployment_values
+                    .iter()
+                    .filter_map(|v| v.get("deployment_method").cloned()),
+            ),
+        ),
+        (
+            "regions".into(),
+            regions.iter().cloned().collect::<Vec<_>>().join(", "),
+        ),
+        ("region_count".into(), regions.len().to_string()),
+        ("host_count".into(), completed_hosts.len().to_string()),
+        ("deployment_count".into(), deployments.len().to_string()),
+        ("failed_count".into(), failed_count.to_string()),
+        (
+            "deployment_result".into(),
+            format!(
+                "{}/{} hosts completed successfully",
+                completed_hosts.len(),
+                all_hosts.len()
+            ),
+        ),
+    ]);
 }
 
 fn filename(value: String) -> Result<String, String> {
@@ -334,6 +499,16 @@ pub(super) fn prepare(
         .into_iter()
         .map(|deployment| {
             let mut data = values(set, issue, deployment, &current.driver);
+            if report.scope == "plan" {
+                add_plan_summary(
+                    &mut data,
+                    set,
+                    &preceding,
+                    &deployments,
+                    issue,
+                    &current.driver,
+                );
+            }
             if let Some(template) = &report.deployment_template {
                 let summary = deployments
                     .iter()
@@ -363,9 +538,13 @@ pub(super) fn prepare(
                             .collect::<Vec<_>>()
                             .join("\n\n"),
                         "deployment_log" => {
-                            let deployment = deployment.ok_or("Missing deployment for log attachment.")?;
+                            let deployment =
+                                deployment.ok_or("Missing deployment for log attachment.")?;
                             let log = &deployment.log;
-                            let marker = format!("Starting {} deployment for ", deployment.driver.to_uppercase());
+                            let marker = format!(
+                                "Starting {} deployment for ",
+                                deployment.driver.to_uppercase()
+                            );
                             log.rfind(&marker)
                                 .map(|i| log[i..].to_owned())
                                 .unwrap_or_else(|| log.clone())
@@ -413,12 +592,56 @@ mod container_tests {
     use serde_json::json;
     #[test]
     fn container_reports_include_completed_jobs_without_fabricating_olam_links() {
-        let report=json!({"scope":"deployment","comment_template":"{{job_id}}|{{job_url}}","attachments":[{"source":"deployment_log","filename_template":"{{job_id}}.log"}]});
-        let (mut set,current,_)=super::super::jira_update::tests::context("https://jira.test",report.clone());
-        for job in &mut set.jobs[..3] {job.driver="container".into();job.log=job.log.replace("Starting OLAM deployment for ","Starting CONTAINER deployment for ");}
-        let reports=prepare(&set,&current,&serde_json::from_value(report).unwrap()).unwrap();
-        assert_eq!(reports.len(),2);assert_eq!(reports[0].comment.as_deref(),Some("200|"));
-        let attachment=String::from_utf8(reports[0].attachments[0].bytes.clone()).unwrap();
-        assert!(attachment.contains("deployment-output-0"));assert!(!attachment.contains("Ansible ssh host"));
+        let report = json!({"scope":"deployment","comment_template":"{{job_id}}|{{job_url}}","attachments":[{"source":"deployment_log","filename_template":"{{job_id}}.log"}]});
+        let (mut set, current, _) =
+            super::super::jira_update::tests::context("https://jira.test", report.clone());
+        for job in &mut set.jobs[..3] {
+            job.driver = "container".into();
+            job.log = job.log.replace(
+                "Starting OLAM deployment for ",
+                "Starting CONTAINER deployment for ",
+            );
+        }
+        let reports = prepare(&set, &current, &serde_json::from_value(report).unwrap()).unwrap();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].comment.as_deref(), Some("200|"));
+        let attachment = String::from_utf8(reports[0].attachments[0].bytes.clone()).unwrap();
+        assert!(attachment.contains("deployment-output-0"));
+        assert!(!attachment.contains("Ansible ssh host"));
+    }
+
+    #[test]
+    fn plan_summary_is_compact_and_includes_version_regions_and_counts() {
+        let template = "✅ Deployment completed — Plan #{{plan_number}}\n\nService: {{service}}\nVersion: {{version}}\nEnvironment: {{environment}}\nResult: {{deployment_result}}\nRegions: {{regions}}\nDeployment: {{deployment_method}}\nFailed jobs: {{failed_count}}";
+        let report = json!({"scope":"plan","comment_template":template});
+        let (mut set, current, _) =
+            super::super::jira_update::tests::context("https://jira.test", report.clone());
+        set.plan_definition = r#"inputs:
+  olam:
+    targets:
+      host_sites:
+        host-0: ams
+        host-2: syd
+"#
+        .into();
+        for index in [0, 2] {
+            let job = &mut set.jobs[index];
+            let mut payload: Value = serde_json::from_str(job.payload.as_deref().unwrap()).unwrap();
+            payload["ENVIRONMENT"] = Value::String("ICPROD".into());
+            job.payload = Some(payload.to_string());
+            let target = job.target.as_deref().unwrap();
+            job.log = format!(
+                "ok: [{target}] => {{\"msg\":[\"Ansible hostname: {target}\",\"Role name: kafka\",\"IMAGE_VERSION: 2026.11.5\"]}}\n{}",
+                job.log
+            );
+        }
+        let reports = prepare(&set, &current, &serde_json::from_value(report).unwrap()).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            reports[0].comment.as_deref(),
+            Some(
+                "✅ Deployment completed — Plan #9\n\nService: Kafka\nVersion: 2026.11.5\nEnvironment: ICPROD\nResult: 2/2 hosts completed successfully\nRegions: ams, syd\nDeployment: OLAM\nFailed jobs: 0"
+            )
+        );
     }
 }

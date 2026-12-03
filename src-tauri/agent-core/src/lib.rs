@@ -22,7 +22,8 @@ mod regional;
 mod ssh;
 
 pub use ssh::{
-    SshAuthentication, SshConnectRequest, SshLocalTunnel, SshHostKey, SshSessionStatus, SshTerminalChunk,
+    SshAuthentication, SshConnectRequest, SshHostKey, SshLocalTunnel, SshSessionStatus,
+    SshTerminalChunk,
 };
 
 pub const PROTOCOL_VERSION: u16 = 24;
@@ -107,13 +108,21 @@ impl AgentJobStatus {
     pub fn olam_monitoring_retry_available(&self) -> bool {
         let id = if self.phase.as_deref() == Some("deployment") || self.action == "deploy" {
             self.deployment_job_id
-        } else { self.validation_job_id };
-        let Some(id) = id.filter(|id| *id > 0) else { return false; };
-        if self.driver != "olam" || self.status != "failed" { return false; }
+        } else {
+            self.validation_job_id
+        };
+        let Some(id) = id.filter(|id| *id > 0) else {
+            return false;
+        };
+        if self.driver != "olam" || self.status != "failed" {
+            return false;
+        }
         let unknown = format!("OLAM job {id} was started, but GT could not retrieve its status.");
         let failed = format!("OLAM job {id} failed.");
         self.log.rfind(&unknown).is_some_and(|position| {
-            self.log.rfind(&failed).is_none_or(|failure| position > failure)
+            self.log
+                .rfind(&failed)
+                .is_none_or(|failure| position > failure)
         })
     }
 }
@@ -194,7 +203,9 @@ enum AgentAction {
         submission: AgentJobSetSubmission,
         restart: bool,
     },
-    RefreshThanosQueries { updates: Vec<ThanosQueryUpdate> },
+    RefreshThanosQueries {
+        updates: Vec<ThanosQueryUpdate>,
+    },
     RetryJob {
         job_id: String,
         credentials: Vec<AgentCredential>,
@@ -584,8 +595,14 @@ pub fn refresh_thanos_queries(updates: Vec<ThanosQueryUpdate>) -> Result<(), Age
     simple_request(AgentAction::RefreshThanosQueries { updates })
 }
 
-pub fn recheck_olam_job(job_id: String, credentials: Vec<AgentCredential>) -> Result<(), AgentIpcError> {
-    simple_request(AgentAction::RecheckOlamJob { job_id, credentials })
+pub fn recheck_olam_job(
+    job_id: String,
+    credentials: Vec<AgentCredential>,
+) -> Result<(), AgentIpcError> {
+    simple_request(AgentAction::RecheckOlamJob {
+        job_id,
+        credentials,
+    })
 }
 
 pub fn retry_job(job_id: String, credentials: Vec<AgentCredential>) -> Result<(), AgentIpcError> {
@@ -650,9 +667,18 @@ pub fn deny_job(job_id: String) -> Result<(), AgentIpcError> {
     simple_request(AgentAction::DenyJob { job_id })
 }
 
-pub fn set_approve_all(job_set_id: String, enabled: bool) -> Result<AgentJobSetStatus, AgentIpcError> {
+pub fn set_approve_all(
+    job_set_id: String,
+    enabled: bool,
+) -> Result<AgentJobSetStatus, AgentIpcError> {
     let endpoint = read_endpoint(&AgentPaths::discover()?)?;
-    let response = request(&endpoint, AgentAction::SetApproveAll { job_set_id, enabled })?;
+    let response = request(
+        &endpoint,
+        AgentAction::SetApproveAll {
+            job_set_id,
+            enabled,
+        },
+    )?;
     response_value(response, |response| response.job_set, "Agent job set")
 }
 
@@ -681,19 +707,37 @@ struct JobSetManager {
 }
 
 impl JobSetManager {
-    fn retry_with_thanos_queries(&mut self, job_id: &str, credentials: Vec<AgentCredential>, recover_report: bool, updates: Vec<ThanosQueryUpdate>) -> Result<AgentJobSetStatus, AgentIpcError> {
-        let set = if recover_report { self.retry_unconfirmed_jira_report(job_id, credentials)? }
-            else { self.retry(job_id, credentials)? };
+    fn retry_with_thanos_queries(
+        &mut self,
+        job_id: &str,
+        credentials: Vec<AgentCredential>,
+        recover_report: bool,
+        updates: Vec<ThanosQueryUpdate>,
+    ) -> Result<AgentJobSetStatus, AgentIpcError> {
+        let set = if recover_report {
+            self.retry_unconfirmed_jira_report(job_id, credentials)?
+        } else {
+            self.retry(job_id, credentials)?
+        };
         // The scheduler lock remains held until the refreshed payload is saved.
         self.refresh_thanos_queries(updates)?;
-        Ok(self.job_sets.iter().find(|current| current.id == set.id).expect("retried job set").clone())
+        Ok(self
+            .job_sets
+            .iter()
+            .find(|current| current.id == set.id)
+            .expect("retried job set")
+            .clone())
     }
 
-    fn refresh_thanos_queries(&mut self, updates: Vec<ThanosQueryUpdate>) -> Result<(), AgentIpcError> {
+    fn refresh_thanos_queries(
+        &mut self,
+        updates: Vec<ThanosQueryUpdate>,
+    ) -> Result<(), AgentIpcError> {
         for update in updates {
             for set in &mut self.job_sets {
-                if let Some(job) = set.jobs.iter_mut().find(|job| job.id == update.job_id
-                    && job.driver == "thanos" && job.status != "completed") {
+                if let Some(job) = set.jobs.iter_mut().find(|job| {
+                    job.id == update.job_id && job.driver == "thanos" && job.status != "completed"
+                }) {
                     job.payload = Some(update.payload.clone());
                 }
             }
@@ -734,7 +778,9 @@ impl JobSetManager {
                 .iter_mut()
                 .find(|job| matches!(job.status.as_str(), "running" | "awaiting_approval"))
             {
-                if job.driver == "container" { drivers::container::stop_orphan(&set.process_definition, job); }
+                if job.driver == "container" {
+                    drivers::container::stop_orphan(&set.process_definition, job);
+                }
                 job.status = "stopped".into();
                 append_job_log(
                     &mut job.log,
@@ -791,13 +837,15 @@ impl JobSetManager {
                 .jobs
                 .into_iter()
                 .map(|job| {
-                    let phase = (matches!(job.driver.as_str(), "olam" | "container") && job.action != "validate").then(|| {
-                        if job.action == "deploy" {
-                            "deployment".into()
-                        } else {
-                            "validation".into()
-                        }
-                    });
+                    let phase = (matches!(job.driver.as_str(), "olam" | "container")
+                        && job.action != "validate")
+                        .then(|| {
+                            if job.action == "deploy" {
+                                "deployment".into()
+                            } else {
+                                "validation".into()
+                            }
+                        });
                     AgentJobStatus {
                         id: job.id,
                         sequence: job.sequence,
@@ -819,7 +867,9 @@ impl JobSetManager {
                 .collect(),
         };
         job_set.jobs.sort_by_key(|job| job.sequence);
-        regional::Schedule::parse(&job_set.plan_definition).and_then(|schedule| schedule.validate_jobs(&job_set)).map_err(AgentIpcError::InvalidJobSet)?;
+        regional::Schedule::parse(&job_set.plan_definition)
+            .and_then(|schedule| schedule.validate_jobs(&job_set))
+            .map_err(AgentIpcError::InvalidJobSet)?;
 
         self.job_sets
             .retain(|item| item.id == job_set.id || !item.name.eq_ignore_ascii_case(&job_set.name));
@@ -888,20 +938,38 @@ impl JobSetManager {
         // Reattach before any ordinary retry path clears remote job IDs.
         if set.jobs[index].olam_monitoring_retry_available() {
             if !schedule.preceding_complete(set, index)
-                || set.retry_scope.as_ref().is_some_and(|scope| !scope.contains(&set.jobs[index].id)) {
-                return Err(AgentIpcError::InvalidJobSet("Complete preceding steps before checking OLAM status.".into()));
+                || set
+                    .retry_scope
+                    .as_ref()
+                    .is_some_and(|scope| !scope.contains(&set.jobs[index].id))
+            {
+                return Err(AgentIpcError::InvalidJobSet(
+                    "Complete preceding steps before checking OLAM status.".into(),
+                ));
             }
             if credentials.is_empty() && !self.credentials.contains_key(&set.id) {
-                return Err(AgentIpcError::InvalidJobSet("Unlock KeePass before checking OLAM status.".into()));
+                return Err(AgentIpcError::InvalidJobSet(
+                    "Unlock KeePass before checking OLAM status.".into(),
+                ));
             }
-            if !credentials.is_empty() { self.credentials.insert(set.id.clone(), credentials); }
+            if !credentials.is_empty() {
+                self.credentials.insert(set.id.clone(), credentials);
+            }
             let region = schedule.region(&set.jobs[index]).map(str::to_owned);
             let job = &mut set.jobs[index];
             job.status = "running".into();
             job.finished_at = None;
-            append_job_log(&mut job.log, "Rechecking existing OLAM job status. No new job will be launched.");
+            append_job_log(
+                &mut job.log,
+                "Rechecking existing OLAM job status. No new job will be launched.",
+            );
             for following in &mut set.jobs[index + 1..] {
-                if following.status == "stopped" && (schedule.limit <= 1 || region.as_deref().is_some_and(|region| schedule.region(following) == Some(region))) {
+                if following.status == "stopped"
+                    && (schedule.limit <= 1
+                        || region
+                            .as_deref()
+                            .is_some_and(|region| schedule.region(following) == Some(region)))
+                {
                     following.status = "queued".into();
                 }
             }
@@ -980,12 +1048,15 @@ impl JobSetManager {
             && matches!(set.jobs[index].status.as_str(), "failed" | "warning");
         let retry_thanos = set.jobs[index].driver == "thanos"
             && set.jobs[index].action == "query"
-            && matches!(set.jobs[index].status.as_str(), "failed" | "warning" | "stopped" | "denied");
-        let active_regional_thanos = retry_thanos
-            && schedule.limit > 1
-            && schedule.region(&set.jobs[index]).is_some();
+            && matches!(
+                set.jobs[index].status.as_str(),
+                "failed" | "warning" | "stopped" | "denied"
+            );
+        let active_regional_thanos =
+            retry_thanos && schedule.limit > 1 && schedule.region(&set.jobs[index]).is_some();
         if (matches!(set.status.as_str(), "running" | "awaiting_approval")
-            && !retry_olam_result && !active_regional_thanos)
+            && !retry_olam_result
+            && !active_regional_thanos)
             || !schedule.preceding_complete(set, index)
         {
             return Err(AgentIpcError::InvalidJobSet(
@@ -1010,7 +1081,11 @@ impl JobSetManager {
         }
         if retry_thanos {
             let id = set.jobs[index].id.clone();
-            if set.retry_scope.as_ref().is_some_and(|scope| !scope.contains(&id)) {
+            if set
+                .retry_scope
+                .as_ref()
+                .is_some_and(|scope| !scope.contains(&id))
+            {
                 return Err(AgentIpcError::InvalidJobSet(
                     "Finish the selected retry before retrying other jobs.".into(),
                 ));
@@ -1023,7 +1098,10 @@ impl JobSetManager {
             let job = &mut set.jobs[index];
             job.status = "queued".into();
             job.finished_at = None;
-            append_job_log(&mut job.log, "Retrying Thanos validation only. No deployment will be restarted.");
+            append_job_log(
+                &mut job.log,
+                "Retrying Thanos validation only. No deployment will be restarted.",
+            );
             set.status = "running".into();
             let result = set.clone();
             self.persist()?;
@@ -1174,25 +1252,38 @@ impl JobSetManager {
         job_id: &str,
         credentials: Vec<AgentCredential>,
     ) -> Result<AgentJobSetStatus, AgentIpcError> {
-        let job = self.job_sets.iter().flat_map(|set| &set.jobs)
+        let job = self
+            .job_sets
+            .iter()
+            .flat_map(|set| &set.jobs)
             .find(|job| job.id == job_id)
             .ok_or_else(|| AgentIpcError::InvalidJobSet("job was not found".into()))?;
-        if job.driver != "jira" || job.action != "update"
+        if job.driver != "jira"
+            || job.action != "update"
             || !matches!(job.status.as_str(), "failed" | "stopped" | "warning")
-            || !job.report_progress.values().any(|value| value == "sending") {
+            || !job.report_progress.values().any(|value| value == "sending")
+        {
             return Err(AgentIpcError::InvalidJobSet(
                 "Only a stopped or failed Jira report with an unconfirmed operation can be recovered.".into(),
             ));
         }
         // Validate credentials and preceding steps before changing any checkpoints.
         let retried = self.retry(job_id, credentials)?;
-        let set = self.job_sets.iter_mut().find(|set| set.id == retried.id).unwrap();
+        let set = self
+            .job_sets
+            .iter_mut()
+            .find(|set| set.id == retried.id)
+            .unwrap();
         let job = set.jobs.iter_mut().find(|job| job.id == job_id).unwrap();
         for value in job.report_progress.values_mut() {
-            if value == "sending" { *value = "retryable".into(); }
+            if value == "sending" {
+                *value = "retryable".into();
+            }
         }
-        append_job_log(&mut job.log,
-            "Operator checked Jira and explicitly authorized resending the missing, unconfirmed report operations. Confirmed operations are preserved.");
+        append_job_log(
+            &mut job.log,
+            "Operator checked Jira and explicitly authorized resending the missing, unconfirmed report operations. Confirmed operations are preserved.",
+        );
         let result = set.clone();
         self.persist()?;
         Ok(result)
@@ -1205,13 +1296,20 @@ impl JobSetManager {
             .map(|mut set| {
                 set.credentials_required = !self.credentials.contains_key(&set.id)
                     && set.status != "completed"
-                    && set
-                        .jobs
-                        .iter()
-                        .any(|job| matches!(job.driver.as_str(), "jira" | "cx" | "olam" | "container")
-                            || (job.driver == "thanos" && serde_json::from_str::<serde_json::Value>(&set.process_definition).ok()
-                                .and_then(|p| p.pointer("/details/thanos/auth").and_then(serde_json::Value::as_str).map(str::to_owned))
-                                .is_some_and(|auth| auth != "none")));
+                    && set.jobs.iter().any(|job| {
+                        matches!(job.driver.as_str(), "jira" | "cx" | "olam" | "container")
+                            || (job.driver == "thanos"
+                                && serde_json::from_str::<serde_json::Value>(
+                                    &set.process_definition,
+                                )
+                                .ok()
+                                .and_then(|p| {
+                                    p.pointer("/details/thanos/auth")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::to_owned)
+                                })
+                                .is_some_and(|auth| auth != "none"))
+                    });
                 set
             })
             .collect()
@@ -1242,7 +1340,9 @@ impl JobSetManager {
             .iter_mut()
             .find(|job| job.id == job_id)
             .expect("job was located above");
-        if !matches!(set.status.as_str(), "running" | "awaiting_approval") || job.status != "awaiting_approval" {
+        if !matches!(set.status.as_str(), "running" | "awaiting_approval")
+            || job.status != "awaiting_approval"
+        {
             return Err(AgentIpcError::InvalidJobSet(
                 "only a validated job awaiting approval can be denied".into(),
             ));
@@ -1252,9 +1352,12 @@ impl JobSetManager {
             &mut job.log,
             "Deployment denied by the operator. The Plan has stopped.",
         );
-        if regional::Schedule::parse(&set.plan_definition).is_ok_and(|schedule| schedule.limit > 1) {
+        if regional::Schedule::parse(&set.plan_definition).is_ok_and(|schedule| schedule.limit > 1)
+        {
             set.status = "running".into();
-        } else { set.status = "denied".into(); }
+        } else {
+            set.status = "denied".into();
+        }
         self.persist()
     }
 
@@ -1294,20 +1397,40 @@ impl JobSetManager {
         Ok(result)
     }
 
-    fn set_approve_all(&mut self, id: &str, enabled: bool) -> Result<AgentJobSetStatus, AgentIpcError> {
-        let index = self.job_sets.iter().position(|set| set.id == id)
+    fn set_approve_all(
+        &mut self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<AgentJobSetStatus, AgentIpcError> {
+        let index = self
+            .job_sets
+            .iter()
+            .position(|set| set.id == id)
             .ok_or_else(|| AgentIpcError::InvalidJobSet("job set was not found".into()))?;
         let set = &self.job_sets[index];
         if enabled && set.execution_revision != 3 {
-            return Err(AgentIpcError::InvalidJobSet("Restart the Plan to regenerate jobs from Process steps.".into()));
+            return Err(AgentIpcError::InvalidJobSet(
+                "Restart the Plan to regenerate jobs from Process steps.".into(),
+            ));
         }
-        if enabled && matches!(set.status.as_str(), "running" | "awaiting_approval")
-            && !self.credentials.contains_key(id) {
-            return Err(AgentIpcError::InvalidJobSet("Unlock KeePass to restore Agent credentials first.".into()));
+        if enabled
+            && matches!(set.status.as_str(), "running" | "awaiting_approval")
+            && !self.credentials.contains_key(id)
+        {
+            return Err(AgentIpcError::InvalidJobSet(
+                "Unlock KeePass to restore Agent credentials first.".into(),
+            ));
         }
         if enabled && matches!(set.status.as_str(), "running" | "awaiting_approval") {
-            let waiting: Vec<_> = set.jobs.iter().filter(|job| job.status == "awaiting_approval").map(|job| job.id.clone()).collect();
-            for id in waiting { self.approve(&id)?; }
+            let waiting: Vec<_> = set
+                .jobs
+                .iter()
+                .filter(|job| job.status == "awaiting_approval")
+                .map(|job| job.id.clone())
+                .collect();
+            for id in waiting {
+                self.approve(&id)?;
+            }
         }
         self.job_sets[index].approve_all = enabled;
         let result = self.job_sets[index].clone();
@@ -1326,9 +1449,14 @@ impl JobSetManager {
                 "Restart the Plan to regenerate jobs from Process steps.".into(),
             ));
         }
-        let approval_index = job_set.jobs.iter().position(|job| job.id == job_id).expect("job was located above");
-        if regional::Schedule::parse(&job_set.plan_definition).is_ok_and(|schedule|
-            schedule.limit > 1 && schedule.blocked(job_set, &job_set.jobs[approval_index])) {
+        let approval_index = job_set
+            .jobs
+            .iter()
+            .position(|job| job.id == job_id)
+            .expect("job was located above");
+        if regional::Schedule::parse(&job_set.plan_definition).is_ok_and(|schedule| {
+            schedule.limit > 1 && schedule.blocked(job_set, &job_set.jobs[approval_index])
+        }) {
             return Err(AgentIpcError::InvalidJobSet("This region has a failed step. Retry it before approving further deployments in the same region.".into()));
         }
         let job = job_set
@@ -1385,9 +1513,14 @@ impl JobSetManager {
         };
         let set = &self.job_sets[index];
         if matches!(set.status.as_str(), "running" | "awaiting_approval")
-            || set.jobs.iter().any(|job| matches!(job.status.as_str(), "running" | "awaiting_approval"))
+            || set
+                .jobs
+                .iter()
+                .any(|job| matches!(job.status.as_str(), "running" | "awaiting_approval"))
         {
-            return Err(AgentIpcError::InvalidJobSet("Stop the Plan before deleting it.".into()));
+            return Err(AgentIpcError::InvalidJobSet(
+                "Stop the Plan before deleting it.".into(),
+            ));
         }
         let removed = self.job_sets.remove(index);
         if let Err(error) = self.persist() {
@@ -1488,11 +1621,19 @@ fn serve(
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) => return Err(error.into()),
                 };
-                if !stream.peer_addr().is_ok_and(|address| address.ip().is_loopback()) {
+                if !stream
+                    .peer_addr()
+                    .is_ok_and(|address| address.ip().is_loopback())
+                {
                     continue;
                 }
-                if stream.set_read_timeout(Some(Duration::from_secs(5))).is_err()
-                    || stream.set_write_timeout(Some(Duration::from_secs(5))).is_err() {
+                if stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .is_err()
+                    || stream
+                        .set_write_timeout(Some(Duration::from_secs(5)))
+                        .is_err()
+                {
                     continue;
                 }
                 let request = read_request(&mut stream);
@@ -1567,8 +1708,10 @@ fn serve_requests(
                                         )
                                     })
                             });
-                            if busy || !ssh_sessions.list().is_empty()
-                                || pending_ssh.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                            if busy
+                                || !ssh_sessions.list().is_empty()
+                                || pending_ssh.load(std::sync::atomic::Ordering::Acquire) > 0
+                            {
                                 (
                                     error_response(
                                         "Finish or stop active deployments and close SSH sessions before installing the update.",
@@ -1706,20 +1849,35 @@ fn serve_requests(
                             }
                         }
                         AgentAction::RefreshThanosQueries { updates } => {
-                            let result = job_sets.lock().expect("job set lock").refresh_thanos_queries(updates);
+                            let result = job_sets
+                                .lock()
+                                .expect("job set lock")
+                                .refresh_thanos_queries(updates);
                             match result {
                                 Ok(()) => (success_response(), false),
                                 Err(error) => (error_response(&error.to_string()), false),
                             }
                         }
-                        AgentAction::RecheckOlamJob { job_id, credentials } => {
+                        AgentAction::RecheckOlamJob {
+                            job_id,
+                            credentials,
+                        } => {
                             let retried = {
                                 let mut manager = job_sets.lock().expect("job set lock");
-                                let eligible = manager.job_sets.iter().flat_map(|set| &set.jobs)
-                                    .any(|job| job.id == job_id && job.olam_monitoring_retry_available());
+                                let eligible = manager
+                                    .job_sets
+                                    .iter()
+                                    .flat_map(|set| &set.jobs)
+                                    .any(|job| {
+                                        job.id == job_id && job.olam_monitoring_retry_available()
+                                    });
                                 if eligible {
                                     manager.retry(&job_id, credentials).map(|set| {
-                                        let credentials = manager.credentials.get(&set.id).cloned().unwrap_or_default();
+                                        let credentials = manager
+                                            .credentials
+                                            .get(&set.id)
+                                            .cloned()
+                                            .unwrap_or_default();
                                         (set, credentials)
                                     })
                                 } else {
@@ -1743,7 +1901,11 @@ fn serve_requests(
                             let retried = {
                                 let mut manager = job_sets.lock().expect("job set lock");
                                 let result = manager.retry_with_thanos_queries(
-                                    &job_id, credentials, recover_unconfirmed_jira_report, query_updates);
+                                    &job_id,
+                                    credentials,
+                                    recover_unconfirmed_jira_report,
+                                    query_updates,
+                                );
                                 result.map(|set| {
                                     let credentials = manager
                                         .credentials
@@ -1815,19 +1977,32 @@ fn serve_requests(
                                 Err(error) => (error_response(&error.to_string()), false),
                             }
                         }
-                        AgentAction::SetApproveAll { job_set_id, enabled } => {
+                        AgentAction::SetApproveAll {
+                            job_set_id,
+                            enabled,
+                        } => {
                             let updated = {
                                 let mut manager = job_sets.lock().expect("job set lock");
-                                let waiting = manager.job_sets.iter().any(|set| set.id == job_set_id && set.status == "awaiting_approval");
+                                let waiting = manager.job_sets.iter().any(|set| {
+                                    set.id == job_set_id && set.status == "awaiting_approval"
+                                });
                                 manager.set_approve_all(&job_set_id, enabled).map(|set| {
-                                    let credentials = manager.credentials.get(&set.id).cloned().unwrap_or_default();
+                                    let credentials = manager
+                                        .credentials
+                                        .get(&set.id)
+                                        .cloned()
+                                        .unwrap_or_default();
                                     (set, credentials, waiting && enabled)
                                 })
                             };
                             match updated {
                                 Ok((job_set, credentials, resume)) => {
                                     if resume {
-                                        spawn_job_set_execution(job_sets.clone(), job_set.id.clone(), credentials);
+                                        spawn_job_set_execution(
+                                            job_sets.clone(),
+                                            job_set.id.clone(),
+                                            credentials,
+                                        );
                                     }
                                     let mut response = success_response();
                                     response.job_set = Some(job_set);
@@ -1885,23 +2060,33 @@ fn dispatch_ssh_request(
     use std::sync::atomic::Ordering;
     // Admission is serialized by the command worker; only completion is concurrent.
     if pending.load(Ordering::Acquire) >= 4 {
-        let _ = write_response(&mut stream, &error_response("Too many SSH connections are being opened. Wait for them to finish."));
+        let _ = write_response(
+            &mut stream,
+            &error_response("Too many SSH connections are being opened. Wait for them to finish."),
+        );
         return Ok(());
     }
     let mut error_stream = stream.try_clone()?;
     pending.fetch_add(1, Ordering::AcqRel);
     struct PendingSsh(Arc<std::sync::atomic::AtomicUsize>);
     impl Drop for PendingSsh {
-        fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
     }
     let guard = PendingSsh(pending);
-    let result = thread::Builder::new().name("gatetree-ops-ssh-connect".into()).spawn(move || {
-        let _guard = guard;
-        let response = operation();
-        let _ = write_response(&mut stream, &response);
-    });
+    let result = thread::Builder::new()
+        .name("gatetree-ops-ssh-connect".into())
+        .spawn(move || {
+            let _guard = guard;
+            let response = operation();
+            let _ = write_response(&mut stream, &response);
+        });
     if let Err(error) = result {
-        let _ = write_response(&mut error_stream, &error_response(&format!("Could not start SSH connection worker: {error}")));
+        let _ = write_response(
+            &mut error_stream,
+            &error_response(&format!("Could not start SSH connection worker: {error}")),
+        );
         return Err(error);
     }
     Ok(())
@@ -2245,7 +2430,12 @@ fn run_jobs(
                 let prefix = prefix.get_or_insert_with(|| active.log.clone());
                 active.log.clone_from(prefix);
                 append_job_log(&mut active.log, output);
-                if active.driver == "thanos" && let Some(progress) = output.lines().rev().find(|line| line.starts_with("Consecutive healthy rounds: ")) {
+                if active.driver == "thanos"
+                    && let Some(progress) = output
+                        .lines()
+                        .rev()
+                        .find(|line| line.starts_with("Consecutive healthy rounds: "))
+                {
                     active.details = format!("Thanos · {progress}");
                 }
                 let _ = manager.persist();
@@ -2398,7 +2588,9 @@ fn activate_job(set: &mut AgentJobSetStatus, index: usize) {
         set.status = "completed".into();
         return;
     };
-    if matches!(set.jobs[index].driver.as_str(), "olam" | "container") && set.jobs[index].action == "deploy" {
+    if matches!(set.jobs[index].driver.as_str(), "olam" | "container")
+        && set.jobs[index].action == "deploy"
+    {
         let deployment = &set.jobs[index];
         let validation = set.jobs[..index]
             .iter()
@@ -2438,13 +2630,19 @@ fn activate_job(set: &mut AgentJobSetStatus, index: usize) {
 }
 
 fn apply_automatic_approval(set: &mut AgentJobSetStatus, index: usize) {
-    if regional::Schedule::parse(&set.plan_definition).is_ok_and(|schedule|
-        schedule.limit > 1 && schedule.blocked(set, &set.jobs[index])) { return; }
+    if regional::Schedule::parse(&set.plan_definition)
+        .is_ok_and(|schedule| schedule.limit > 1 && schedule.blocked(set, &set.jobs[index]))
+    {
+        return;
+    }
     if set.approve_all {
         let job = &mut set.jobs[index];
         job.status = "running".into();
         job.phase = Some("deployment".into());
-        append_job_log(&mut job.log, "Deployment automatically approved: Approve all is enabled for this Plan.");
+        append_job_log(
+            &mut job.log,
+            "Deployment automatically approved: Approve all is enabled for this Plan.",
+        );
         set.status = "running".into();
     }
 }
@@ -2460,7 +2658,14 @@ fn record_olam_launch(job: &mut AgentJobStatus, phase: &str, external_id: i64) {
     }
     append_job_log(
         &mut job.log,
-        &format!("{} {phase} started as Ansible job {external_id}.", if job.driver == "container" { "Container" } else { "OLAM" }),
+        &format!(
+            "{} {phase} started as Ansible job {external_id}.",
+            if job.driver == "container" {
+                "Container"
+            } else {
+                "OLAM"
+            }
+        ),
     );
 }
 
@@ -2828,7 +3033,9 @@ pub enum AgentIpcError {
     MessageTooLarge,
     #[error("GateTree-Ops Agent response did not contain {0}")]
     InvalidResponse(String),
-    #[error("GateTree-Ops Agent timed out while {0}. The operation may still finish; check its status before retrying.")]
+    #[error(
+        "GateTree-Ops Agent timed out while {0}. The operation may still finish; check its status before retrying."
+    )]
     RequestTimedOut(&'static str),
     #[error("GateTree-Ops Agent SSH manager failed: {0}")]
     Ssh(String),
@@ -2849,8 +3056,12 @@ mod tests {
     #[test]
     fn complete_ipc_response_does_not_wait_for_the_connection_to_close() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = AgentEndpoint { protocol_version: PROTOCOL_VERSION,
-            address: listener.local_addr().unwrap(), token: "test-token".into(), pid: 1 };
+        let endpoint = AgentEndpoint {
+            protocol_version: PROTOCOL_VERSION,
+            address: listener.local_addr().unwrap(),
+            token: "test-token".into(),
+            pid: 1,
+        };
         let (release, wait) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -2867,8 +3078,12 @@ mod tests {
     #[test]
     fn ipc_read_timeout_has_an_actionable_error_instead_of_a_raw_os_error() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = AgentEndpoint { protocol_version: PROTOCOL_VERSION,
-            address: listener.local_addr().unwrap(), token: "test-token".into(), pid: 1 };
+        let endpoint = AgentEndpoint {
+            protocol_version: PROTOCOL_VERSION,
+            address: listener.local_addr().unwrap(),
+            token: "test-token".into(),
+            pid: 1,
+        };
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             read_request(&mut stream).unwrap();
@@ -2878,7 +3093,11 @@ mod tests {
         server.join().unwrap();
         let error = result.unwrap_err();
         assert!(matches!(error, AgentIpcError::RequestTimedOut(_)));
-        assert!(error.to_string().contains("check its status before retrying"));
+        assert!(
+            error
+                .to_string()
+                .contains("check its status before retrying")
+        );
         assert!(!error.to_string().contains("os error"));
     }
 
@@ -2992,7 +3211,10 @@ mod tests {
 
     #[test]
     fn query_refresh_and_retry_use_latest_payload_without_redeploying_completed_host() {
-        let path = env::temp_dir().join(format!("gatetree-query-retry-{}.json", uuid::Uuid::new_v4()));
+        let path = env::temp_dir().join(format!(
+            "gatetree-query-retry-{}.json",
+            uuid::Uuid::new_v4()
+        ));
         let mut manager = JobSetManager::load(path.clone()).unwrap();
         let mut submission = olam_submission(&["deploy", "query"]);
         submission.jobs[1].driver = "thanos".into();
@@ -3009,25 +3231,50 @@ mod tests {
         let query_id = set.jobs[1].id.clone();
         manager.credentials.insert("plan".into(), vec![]);
         let fresh = r#"{"query":"vector(1)","query_revision":2}"#;
-        let retried = manager.retry_with_thanos_queries(&query_id, vec![], false, vec![
-            ThanosQueryUpdate {job_id:query_id.clone(),payload:fresh.into()},
-            ThanosQueryUpdate {job_id:deploy_id,payload:"{}".into()},
-        ]).unwrap();
+        let retried = manager
+            .retry_with_thanos_queries(
+                &query_id,
+                vec![],
+                false,
+                vec![
+                    ThanosQueryUpdate {
+                        job_id: query_id.clone(),
+                        payload: fresh.into(),
+                    },
+                    ThanosQueryUpdate {
+                        job_id: deploy_id,
+                        payload: "{}".into(),
+                    },
+                ],
+            )
+            .unwrap();
         assert_eq!(serde_json::to_value(&retried.jobs[0]).unwrap(), deploy);
-        assert_eq!(retried.jobs[1].status,"queued");
-        assert_eq!(retried.retry_scope.as_deref(), Some(std::slice::from_ref(&query_id)));
-        assert_eq!(retried.jobs[1].payload.as_deref(),Some(fresh));
+        assert_eq!(retried.jobs[1].status, "queued");
+        assert_eq!(
+            retried.retry_scope.as_deref(),
+            Some(std::slice::from_ref(&query_id))
+        );
+        assert_eq!(retried.jobs[1].payload.as_deref(), Some(fresh));
         manager.job_sets[0].jobs[1].status = "completed".into();
-        manager.refresh_thanos_queries(vec![ThanosQueryUpdate {job_id:query_id,payload:"{}".into()}]).unwrap();
-        assert_eq!(manager.job_sets[0].jobs[1].payload.as_deref(),Some(fresh));
-        let persisted: Vec<AgentJobSetStatus> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(persisted[0].jobs[1].payload.as_deref(),Some(fresh));
+        manager
+            .refresh_thanos_queries(vec![ThanosQueryUpdate {
+                job_id: query_id,
+                payload: "{}".into(),
+            }])
+            .unwrap();
+        assert_eq!(manager.job_sets[0].jobs[1].payload.as_deref(), Some(fresh));
+        let persisted: Vec<AgentJobSetStatus> =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted[0].jobs[1].payload.as_deref(), Some(fresh));
         fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn approve_all_can_be_enabled_and_revoked_during_a_plan() {
-        let path = env::temp_dir().join(format!("gatetree-approve-all-{}.json", uuid::Uuid::new_v4()));
+        let path = env::temp_dir().join(format!(
+            "gatetree-approve-all-{}.json",
+            uuid::Uuid::new_v4()
+        ));
         let mut manager = JobSetManager::load(path.clone()).unwrap();
         let mut submission = olam_submission(&["validate_deployment", "deploy", "deploy"]);
         submission.approve_all = true;
@@ -3038,16 +3285,23 @@ mod tests {
         manager.job_sets[0].jobs[0].status = "completed".into();
         activate_job(&mut manager.job_sets[0], 1);
         assert_eq!(manager.job_sets[0].status, "awaiting_approval");
-        assert!(manager.set_approve_all("plan", true).is_err(), "credentials are required");
+        assert!(
+            manager.set_approve_all("plan", true).is_err(),
+            "credentials are required"
+        );
         assert!(!manager.job_sets[0].approve_all);
         manager.credentials.insert("plan".into(), vec![]);
         let resumed = manager.set_approve_all("plan", true).unwrap();
         assert_eq!(resumed.jobs[1].status, "running");
         assert!(resumed.approve_all);
-        let saved: Vec<AgentJobSetStatus> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let saved: Vec<AgentJobSetStatus> =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(saved[0].approve_all);
         let revoked = manager.set_approve_all("plan", false).unwrap();
-        assert_eq!(revoked.jobs[1].status, "running", "revocation must not stop an approved deployment");
+        assert_eq!(
+            revoked.jobs[1].status, "running",
+            "revocation must not stop an approved deployment"
+        );
         manager.job_sets[0].jobs[1].status = "completed".into();
         activate_job(&mut manager.job_sets[0], 2);
         assert_eq!(manager.job_sets[0].jobs[2].status, "awaiting_approval");
@@ -3057,11 +3311,16 @@ mod tests {
 
     #[test]
     fn approve_all_automatically_activates_explicit_container_deployments() {
-        let path = env::temp_dir().join(format!("gatetree-auto-container-{}.json", uuid::Uuid::new_v4()));
+        let path = env::temp_dir().join(format!(
+            "gatetree-auto-container-{}.json",
+            uuid::Uuid::new_v4()
+        ));
         let mut manager = JobSetManager::load(path.clone()).unwrap();
         let mut submission = olam_submission(&["deploy", "deploy"]);
         submission.approve_all = true;
-        for job in &mut submission.jobs { job.driver = "container".into(); }
+        for job in &mut submission.jobs {
+            job.driver = "container".into();
+        }
         let set = manager.submit(submission, false).unwrap();
         assert_eq!(set.status, "running");
         assert_eq!(set.jobs[0].status, "running");
@@ -3114,7 +3373,8 @@ mod tests {
 
     #[test]
     fn deleted_plans_stay_deleted_after_restart_and_active_plans_are_protected() {
-        let path = env::temp_dir().join(format!("gatetree-ops-delete-{}.json", uuid::Uuid::new_v4()));
+        let path =
+            env::temp_dir().join(format!("gatetree-ops-delete-{}.json", uuid::Uuid::new_v4()));
         let mut manager = JobSetManager::load(path.clone()).unwrap();
         let set = manager.submit(olam_submission(&["deploy"]), false).unwrap();
         let original = fs::read(&path).unwrap();
@@ -3140,7 +3400,10 @@ mod tests {
 
     #[test]
     fn failed_plan_delete_keeps_history_and_credentials() {
-        let path = env::temp_dir().join(format!("gatetree-ops-delete-failure-{}.json", uuid::Uuid::new_v4()));
+        let path = env::temp_dir().join(format!(
+            "gatetree-ops-delete-failure-{}.json",
+            uuid::Uuid::new_v4()
+        ));
         let mut manager = JobSetManager::load(path.clone()).unwrap();
         let set = manager.submit(olam_submission(&["deploy"]), false).unwrap();
         manager.stop(&set.id).unwrap();
@@ -3205,17 +3468,30 @@ mod tests {
 
     #[test]
     fn container_deploy_approval_uses_the_existing_plan_gate() {
-        let path=env::temp_dir().join(format!("gatetree-container-approval-{}.json",uuid::Uuid::new_v4()));
-        let mut manager=JobSetManager::load(path.clone()).unwrap();
-        let mut submission=olam_submission(&["deploy"]);
-        submission.jobs[0].driver="container".into();
-        let set=manager.submit(submission,false).unwrap();
-        assert_eq!(set.status,"awaiting_approval");
-        manager.restore_credentials("plan",vec![AgentCredential{reference:"deploy".into(),username:"user".into(),password:"test-only".into()}]).unwrap();
-        let approved=manager.approve("job-0").unwrap();
-        assert_eq!(approved.jobs[0].phase.as_deref(),Some("deployment"));
-        assert_eq!(approved.status,"running");
-        manager.stop("plan").unwrap();assert_eq!(manager.job_sets[0].status,"stopped");
+        let path = env::temp_dir().join(format!(
+            "gatetree-container-approval-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let mut manager = JobSetManager::load(path.clone()).unwrap();
+        let mut submission = olam_submission(&["deploy"]);
+        submission.jobs[0].driver = "container".into();
+        let set = manager.submit(submission, false).unwrap();
+        assert_eq!(set.status, "awaiting_approval");
+        manager
+            .restore_credentials(
+                "plan",
+                vec![AgentCredential {
+                    reference: "deploy".into(),
+                    username: "user".into(),
+                    password: "test-only".into(),
+                }],
+            )
+            .unwrap();
+        let approved = manager.approve("job-0").unwrap();
+        assert_eq!(approved.jobs[0].phase.as_deref(), Some("deployment"));
+        assert_eq!(approved.status, "running");
+        manager.stop("plan").unwrap();
+        assert_eq!(manager.job_sets[0].status, "stopped");
         fs::remove_file(path).unwrap();
     }
 
@@ -3793,28 +4069,51 @@ mod tests {
     fn stopped_olam_retry_resumes_existing_phase_and_preserves_following_jobs() {
         for action in ["deploy", "validate_deployment", "validate_deploy"] {
             for phase in ["validation", "deployment"] {
-                if action == "deploy" && phase == "validation" { continue; }
-                let path = env::temp_dir().join(format!("gatetree-resume-{}.json", uuid::Uuid::new_v4()));
+                if action == "deploy" && phase == "validation" {
+                    continue;
+                }
+                let path =
+                    env::temp_dir().join(format!("gatetree-resume-{}.json", uuid::Uuid::new_v4()));
                 let mut manager = JobSetManager::load(path.clone()).unwrap();
-                manager.submit(olam_submission(&[action, "deploy"]), false).unwrap();
+                manager
+                    .submit(olam_submission(&[action, "deploy"]), false)
+                    .unwrap();
                 let set = &mut manager.job_sets[0];
                 set.status = "stopped".into();
                 set.jobs[0].status = "stopped".into();
                 set.jobs[0].phase = Some(phase.into());
                 set.jobs[0].validation_job_id = Some(101);
-                set.jobs[0].deployment_job_id = if phase == "deployment" { Some(68952) } else { None };
+                set.jobs[0].deployment_job_id = if phase == "deployment" {
+                    Some(68952)
+                } else {
+                    None
+                };
                 set.jobs[0].log = "Previous output".into();
                 let following = serde_json::to_value(&set.jobs[1]).unwrap();
                 manager.persist().unwrap();
                 let mut manager = JobSetManager::load(path.clone()).unwrap();
-                let resumed = manager.retry("job-0", vec![AgentCredential {
-                    reference: "api".into(), username: "user".into(), password: "test-only".into(),
-                }]).unwrap();
+                let resumed = manager
+                    .retry(
+                        "job-0",
+                        vec![AgentCredential {
+                            reference: "api".into(),
+                            username: "user".into(),
+                            password: "test-only".into(),
+                        }],
+                    )
+                    .unwrap();
                 assert_eq!(resumed.status, "running");
                 assert_eq!(resumed.jobs[0].status, "running");
                 assert_eq!(resumed.jobs[0].phase.as_deref(), Some(phase));
                 assert_eq!(resumed.jobs[0].validation_job_id, Some(101));
-                assert_eq!(resumed.jobs[0].deployment_job_id, if phase == "deployment" { Some(68952) } else { None });
+                assert_eq!(
+                    resumed.jobs[0].deployment_job_id,
+                    if phase == "deployment" {
+                        Some(68952)
+                    } else {
+                        None
+                    }
+                );
                 assert!(resumed.jobs[0].log.starts_with("Previous output"));
                 assert!(resumed.jobs[0].log.contains("Resuming monitoring"));
                 assert_eq!(serde_json::to_value(&resumed.jobs[1]).unwrap(), following);
@@ -3830,37 +4129,63 @@ mod tests {
     fn failed_olam_monitoring_retry_preserves_remote_job_phase_and_following_work() {
         for phase in ["validation", "deployment"] {
             for scoped in [false, true] {
-                let path = env::temp_dir().join(format!("gatetree-recheck-{}.json", uuid::Uuid::new_v4()));
+                let path =
+                    env::temp_dir().join(format!("gatetree-recheck-{}.json", uuid::Uuid::new_v4()));
                 let mut manager = JobSetManager::load(path.clone()).unwrap();
-                manager.submit(olam_submission(&["validate_deploy", "deploy"]), false).unwrap();
+                manager
+                    .submit(olam_submission(&["validate_deploy", "deploy"]), false)
+                    .unwrap();
                 let set = &mut manager.job_sets[0];
                 set.status = "failed".into();
                 set.jobs[0].status = "failed".into();
                 set.jobs[0].phase = Some(phase.into());
                 set.jobs[0].validation_job_id = Some(659327);
                 set.jobs[0].deployment_job_id = (phase == "deployment").then_some(659334);
-                let id = if phase == "deployment" { 659334 } else { 659327 };
-                set.jobs[0].log = format!("Previous output\nOLAM job {id} was started, but GT could not retrieve its status. The remote job result is unknown.");
+                let id = if phase == "deployment" {
+                    659334
+                } else {
+                    659327
+                };
+                set.jobs[0].log = format!(
+                    "Previous output\nOLAM job {id} was started, but GT could not retrieve its status. The remote job result is unknown."
+                );
                 set.jobs[1].status = "completed".into();
                 set.jobs[1].deployment_job_id = Some(123);
                 let following = serde_json::to_value(&set.jobs[1]).unwrap();
-                if scoped { set.retry_scope = Some(vec!["job-0".into()]); }
+                if scoped {
+                    set.retry_scope = Some(vec!["job-0".into()]);
+                }
                 manager.persist().unwrap();
                 let mut manager = JobSetManager::load(path.clone()).unwrap();
                 assert!(manager.job_sets[0].jobs[0].olam_monitoring_retry_available());
-                let result = manager.retry("job-0", vec![AgentCredential {
-                    reference: "api".into(), username: "user".into(), password: "test-only".into(),
-                }]).unwrap();
+                let result = manager
+                    .retry(
+                        "job-0",
+                        vec![AgentCredential {
+                            reference: "api".into(),
+                            username: "user".into(),
+                            password: "test-only".into(),
+                        }],
+                    )
+                    .unwrap();
                 assert_eq!(result.jobs[0].status, "running");
                 assert_eq!(result.jobs[0].phase.as_deref(), Some(phase));
                 assert_eq!(result.jobs[0].validation_job_id, Some(659327));
-                assert_eq!(result.jobs[0].deployment_job_id, (phase == "deployment").then_some(659334));
+                assert_eq!(
+                    result.jobs[0].deployment_job_id,
+                    (phase == "deployment").then_some(659334)
+                );
                 assert!(result.jobs[0].log.starts_with("Previous output"));
                 assert_eq!(serde_json::to_value(&result.jobs[1]).unwrap(), following);
                 let mut failed = result.jobs[0].clone();
                 failed.status = "failed".into();
-                failed.log.push_str(&format!("\nOLAM job {id} failed.\nPLAY RECAP failed=1"));
-                assert!(!failed.olam_monitoring_retry_available(), "a confirmed remote failure requires a normal retry");
+                failed
+                    .log
+                    .push_str(&format!("\nOLAM job {id} failed.\nPLAY RECAP failed=1"));
+                assert!(
+                    !failed.olam_monitoring_retry_available(),
+                    "a confirmed remote failure requires a normal retry"
+                );
                 fs::remove_file(path).unwrap();
             }
         }
@@ -4051,16 +4376,32 @@ mod tests {
             let address = slow_ssh.local_addr().unwrap();
             let scan_endpoint = endpoint.clone();
             let action = if connect {
-                let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
-                AgentAction::ConnectSsh { request: SshConnectRequest {
-                    local_tunnels: Vec::new(),
-                    connection_id: "test".into(), name: "Slow SSH".into(),
-                    host: address.ip().to_string(), port: address.port(), username: "test".into(),
-                    authentication: SshAuthentication::Password { password: "test".into() },
-                    trusted_host_key: key.public_key().to_openssh().unwrap(), columns: 80, rows: 24,
-                } }
+                let key = russh::keys::PrivateKey::random(
+                    &mut rand::rng(),
+                    russh::keys::Algorithm::Ed25519,
+                )
+                .unwrap();
+                AgentAction::ConnectSsh {
+                    request: SshConnectRequest {
+                        local_tunnels: Vec::new(),
+                        connection_id: "test".into(),
+                        name: "Slow SSH".into(),
+                        host: address.ip().to_string(),
+                        port: address.port(),
+                        username: "test".into(),
+                        authentication: SshAuthentication::Password {
+                            password: "test".into(),
+                        },
+                        trusted_host_key: key.public_key().to_openssh().unwrap(),
+                        columns: 80,
+                        rows: 24,
+                    },
+                }
             } else {
-                AgentAction::ScanSshHostKey { host: address.ip().to_string(), port: address.port() }
+                AgentAction::ScanSshHostKey {
+                    host: address.ip().to_string(),
+                    port: address.port(),
+                }
             };
             let scan = thread::spawn(move || request(&scan_endpoint, action));
             // Accept the SSH connection but withhold its banner until after Ping.
@@ -4073,10 +4414,22 @@ mod tests {
             drop(connection);
             let scan = scan.join().unwrap().unwrap();
             assert!(!scan.ok);
-            assert!(ping.unwrap().running, "SSH handshakes must not make the Agent appear stopped");
-            assert!(sessions.unwrap().ok, "Session polling must not time out during SSH setup");
-            assert!(plans.unwrap().ok, "Queue polling must not time out during SSH setup");
-            assert!(update.is_err(), "Pending SSH setup must block an application update");
+            assert!(
+                ping.unwrap().running,
+                "SSH handshakes must not make the Agent appear stopped"
+            );
+            assert!(
+                sessions.unwrap().ok,
+                "Session polling must not time out during SSH setup"
+            );
+            assert!(
+                plans.unwrap().ok,
+                "Queue polling must not time out during SSH setup"
+            );
+            assert!(
+                update.is_err(),
+                "Pending SSH setup must block an application update"
+            );
             assert!(started.elapsed() < Duration::from_secs(2));
             assert!(request(&endpoint, AgentAction::ListSshSessions).unwrap().ok);
         }
@@ -4089,21 +4442,37 @@ mod tests {
     #[test]
     fn a_reset_ipc_client_does_not_stop_the_agent() {
         use std::os::fd::AsRawFd;
-        let runtime = env::temp_dir().join(format!("gatetree-reset-client-{}", uuid::Uuid::new_v4()));
+        let runtime =
+            env::temp_dir().join(format!("gatetree-reset-client-{}", uuid::Uuid::new_v4()));
         let paths = AgentPaths::at(runtime.clone());
         let server_paths = paths.clone();
         let server = thread::spawn(move || run_server_at(server_paths));
         let deadline = Instant::now() + Duration::from_secs(3);
         let endpoint = loop {
-            if let Ok(endpoint) = read_endpoint(&paths) { break endpoint; }
+            if let Ok(endpoint) = read_endpoint(&paths) {
+                break endpoint;
+            }
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(10));
         };
         let mut client = TcpStream::connect(endpoint.address).unwrap();
-        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
         // Force the same connection reset as a caller abandoning a timed-out request.
-        assert_eq!(unsafe { libc::setsockopt(client.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER,
-            &linger as *const _ as *const libc::c_void, std::mem::size_of_val(&linger) as libc::socklen_t) }, 0);
+        assert_eq!(
+            unsafe {
+                libc::setsockopt(
+                    client.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_LINGER,
+                    &linger as *const _ as *const libc::c_void,
+                    std::mem::size_of_val(&linger) as libc::socklen_t,
+                )
+            },
+            0
+        );
         client.write_all(b"invalid request\n").unwrap();
         drop(client);
         assert!(request(&endpoint, AgentAction::ListSshSessions).unwrap().ok);

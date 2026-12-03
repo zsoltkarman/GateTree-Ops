@@ -451,7 +451,9 @@ fn validate_process(
             crate::agent_ipc::validate_thanos_config(&Value::Object(driver_details.clone()))
                 .map_err(DeploymentError::Invalid)?;
             validate_tool_credential(_connection, &Value::Object(driver_details.clone()))?;
-            if !used_actions.is_empty() { endpoints.push(required_string(driver_details, "url")?); }
+            if !used_actions.is_empty() {
+                endpoints.push(required_string(driver_details, "url")?);
+            }
             continue;
         }
         if alias == "container" {
@@ -972,13 +974,20 @@ mod tests {
 
     #[test]
     fn container_process_requires_no_olam_url_or_vault_account() {
-        let connection=Connection::open_in_memory().unwrap();
-        let mut config:Value=serde_json::from_str(include_str!("../../../../docs/examples/devcorp-test-container.json")).unwrap();
-        assert!(validate_process(&connection,config.as_object().unwrap()).unwrap().is_empty());
-        config["details"]["container"]["image"]=json!("registry.test/image:next-version");
-        validate_process(&connection,config.as_object().unwrap()).unwrap();
-        config["steps"][0]["workflow"]=json!(["deploy"]);
-        assert!(validate_process(&connection,config.as_object().unwrap()).is_err());
+        let connection = Connection::open_in_memory().unwrap();
+        let mut config: Value = serde_json::from_str(include_str!(
+            "../../../../docs/examples/devcorp-test-container.json"
+        ))
+        .unwrap();
+        assert!(
+            validate_process(&connection, config.as_object().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        config["details"]["container"]["image"] = json!("registry.test/image:next-version");
+        validate_process(&connection, config.as_object().unwrap()).unwrap();
+        config["steps"][0]["workflow"] = json!(["deploy"]);
+        assert!(validate_process(&connection, config.as_object().unwrap()).is_err());
     }
 
     #[test]

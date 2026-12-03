@@ -124,7 +124,10 @@ impl WorkspaceState {
         Ok((active.path.clone(), Zeroizing::new(active.key.to_vec())))
     }
 
-    pub(crate) fn backup_before_update(&self, backup_root: &Path) -> Result<Option<PathBuf>, WorkspaceError> {
+    pub(crate) fn backup_before_update(
+        &self,
+        backup_root: &Path,
+    ) -> Result<Option<PathBuf>, WorkspaceError> {
         let active = self
             .active
             .lock()
@@ -134,7 +137,13 @@ impl WorkspaceState {
         };
         active
             .database
-            .backup_to_root(&database_path(&active.path), &active.key, &active.salt, "before-update", backup_root)
+            .backup_to_root(
+                &database_path(&active.path),
+                &active.key,
+                &active.salt,
+                "before-update",
+                backup_root,
+            )
             .map(Some)
             .map_err(WorkspaceError::from)
     }
@@ -562,19 +571,31 @@ mod tests {
         WorkspaceService::create(&state, path.clone(), password).unwrap();
         state.lock().unwrap();
         WorkspaceService::unlock(&state, path, password).unwrap();
-        state.with_connection(|c| c.execute(
-            "INSERT INTO workspace_metadata(key,value) VALUES ('local-backup','preserved')", []
-        )).unwrap();
+        state
+            .with_connection(|c| {
+                c.execute(
+                    "INSERT INTO workspace_metadata(key,value) VALUES ('local-backup','preserved')",
+                    [],
+                )
+            })
+            .unwrap();
         let original_salt = fs::read(salt_path(&directory)).unwrap();
         fs::remove_file(salt_path(&directory)).unwrap();
         let backup = state.backup_before_update(&local_backups).unwrap().unwrap();
         assert_eq!(state.backup_encryption_material().unwrap().1, original_salt);
         assert_eq!(fs::read(salt_path(&backup)).unwrap(), original_salt);
         let restored = WorkspaceState::default();
-        WorkspaceService::unlock(&restored, backup.to_string_lossy().into_owned(), password).unwrap();
-        let value: String = restored.with_connection(|c| c.query_row(
-            "SELECT value FROM workspace_metadata WHERE key='local-backup'", [], |r| r.get(0)
-        )).unwrap();
+        WorkspaceService::unlock(&restored, backup.to_string_lossy().into_owned(), password)
+            .unwrap();
+        let value: String = restored
+            .with_connection(|c| {
+                c.query_row(
+                    "SELECT value FROM workspace_metadata WHERE key='local-backup'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
         assert_eq!(value, "preserved");
         restored.lock().unwrap();
         state.lock().unwrap();
