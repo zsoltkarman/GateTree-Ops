@@ -1,5 +1,17 @@
 use std::time::Duration;
 
+fn cx_comment_html(comment: &str) -> String {
+    comment
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "<br>")
+}
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
@@ -129,9 +141,10 @@ pub fn update(
                         "contentType":a.mime,"requester":requester}]),
                     )
             } else {
+                let comment = cx_comment_html(&comment.unwrap());
                 client
                     .post(format!("{}/{ticket}/comments", base.trim_end_matches('/')))
-                    .json(&json!({"comment":comment.unwrap(),"requester":requester}))
+                    .json(&json!({"comment":comment,"requester":requester}))
             };
             checkpoint(&key, "sending")?;
             let response = request
@@ -327,9 +340,19 @@ mod tests {
         assert!(comment.contains("CX REQ-100 / REQ-100: Kafka upgrade"));
         assert!(comment.contains("host-0 / 192.0.2.1 · Job #200"));
         assert!(comment.contains("host-2 / 192.0.2.3 · Job #202"));
+        assert!(comment.contains("<br>"));
+        assert!(!comment.contains('\n'));
         assert!(!comment.contains("host-1") && !comment.contains("{{"));
         assert_eq!(ledger.borrow()["plan:attachment:0"], "12");
         assert_eq!(ledger.borrow()["plan:comment"], "confirmed-http-201");
+    }
+
+    #[test]
+    fn cx_comments_use_safe_html_breaks() {
+        assert_eq!(
+            cx_comment_html("first\nService: CollectW <Collector> & friends"),
+            "first<br>Service: CollectW &lt;Collector&gt; &amp; friends"
+        );
     }
 
     #[test]

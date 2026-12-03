@@ -83,6 +83,8 @@ The existing GateTree CX integration's API contract is preserved:
 - First `POST {url}/{request}/attachments?requester=…` with a JSON array containing
   `fileName`, base64 `data`, `contentType`, and `requester`. ZIP uses `application/zip`.
 - Then `POST {url}/{request}/comments` with `comment` and `requester` in JSON.
+  Newlines are sent as escaped HTML `<br>` elements because the CX renderer
+  collapses plain newline whitespace; other HTML-significant characters are escaped.
 
 Successful response IDs, or final HTTP acknowledgements when CX returns no ID,
 are persisted per operation. Empty success responses and JSON objects/arrays are
