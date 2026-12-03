@@ -60,6 +60,27 @@ const FIELDS: &[&str] = &[
     "deployments",
 ];
 
+const LEGACY_PLAN_COMMENT_TEMPLATE: &str =
+    "Plan #{{plan_number}}: {{plan_name}}\n\n{{deployments}}";
+const LEGACY_PLAN_DEPLOYMENT_TEMPLATE: &str =
+    "{{role}} · {{step}} · {{target}} / {{ip}} · {{status}} · Job #{{job_id}} · {{datetime}}";
+const COMPACT_PLAN_COMMENT_TEMPLATE: &str = "✅ Deployment completed — Plan #{{plan_number}}\n\nService: {{service}}\nVersion: {{version}}\nEnvironment: {{environment}}\nResult: {{deployment_result}}\nRegions: {{regions}}\nDeployment: {{deployment_method}}\nFailed jobs: {{failed_count}}";
+
+fn comment_template(report: &Report) -> Option<&str> {
+    let template = report.comment_template.as_deref()?;
+    if report.scope == "plan"
+        && template.trim() == LEGACY_PLAN_COMMENT_TEMPLATE
+        && report
+            .deployment_template
+            .as_deref()
+            .is_some_and(|deployment| deployment.trim() == LEGACY_PLAN_DEPLOYMENT_TEMPLATE)
+    {
+        Some(COMPACT_PLAN_COMMENT_TEMPLATE)
+    } else {
+        Some(template)
+    }
+}
+
 fn render(template: &str, values: &BTreeMap<String, String>) -> Result<String, String> {
     let mut rendered = String::new();
     let mut rest = template;
@@ -279,12 +300,20 @@ fn display_name(value: &str) -> String {
     value
         .split(['_', '-'])
         .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
-                .unwrap_or_default()
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "collectd" => "CollectD".into(),
+            "collectw" => "CollectW".into(),
+            "oci" => "OCI".into(),
+            "oem" => "OEM".into(),
+            "sm" => "SM".into(),
+            "snmp" => "SNMP".into(),
+            _ => {
+                let mut chars = part.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                    .unwrap_or_default()
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -348,6 +377,7 @@ fn add_plan_summary(
     let regions = deployments
         .iter()
         .filter_map(|job| deployment_region(set, job))
+        .map(|region| region.to_ascii_uppercase())
         .collect::<std::collections::BTreeSet<_>>();
     data.extend([
         (
@@ -517,9 +547,7 @@ pub(super) fn prepare(
                     .join("\n");
                 data.insert("deployments".into(), summary);
             }
-            let comment = report
-                .comment_template
-                .as_ref()
+            let comment = comment_template(report)
                 .map(|t| render(t, &data))
                 .transpose()?;
             if comment.as_deref().is_some_and(|c| c.trim().is_empty()) {
@@ -612,8 +640,7 @@ mod container_tests {
 
     #[test]
     fn plan_summary_is_compact_and_includes_version_regions_and_counts() {
-        let template = "✅ Deployment completed — Plan #{{plan_number}}\n\nService: {{service}}\nVersion: {{version}}\nEnvironment: {{environment}}\nResult: {{deployment_result}}\nRegions: {{regions}}\nDeployment: {{deployment_method}}\nFailed jobs: {{failed_count}}";
-        let report = json!({"scope":"plan","comment_template":template});
+        let report = json!({"scope":"plan","comment_template":COMPACT_PLAN_COMMENT_TEMPLATE});
         let (mut set, current, _) =
             super::super::jira_update::tests::context("https://jira.test", report.clone());
         set.plan_definition = r#"inputs:
@@ -628,10 +655,11 @@ mod container_tests {
             let job = &mut set.jobs[index];
             let mut payload: Value = serde_json::from_str(job.payload.as_deref().unwrap()).unwrap();
             payload["ENVIRONMENT"] = Value::String("ICPROD".into());
+            payload["playbook_name"] = Value::String("collectd_collector".into());
             job.payload = Some(payload.to_string());
             let target = job.target.as_deref().unwrap();
             job.log = format!(
-                "ok: [{target}] => {{\"msg\":[\"Ansible hostname: {target}\",\"Role name: kafka\",\"IMAGE_VERSION: 2026.11.5\"]}}\n{}",
+                "ok: [{target}] => {{\"msg\":[\"Ansible hostname: {target}\",\"Role name: collectd_collector\",\"IMAGE_VERSION: 2026.11.5\"]}}\n{}",
                 job.log
             );
         }
@@ -640,8 +668,17 @@ mod container_tests {
         assert_eq!(
             reports[0].comment.as_deref(),
             Some(
-                "✅ Deployment completed — Plan #9\n\nService: Kafka\nVersion: 2026.11.5\nEnvironment: ICPROD\nResult: 2/2 hosts completed successfully\nRegions: ams, syd\nDeployment: OLAM\nFailed jobs: 0"
+                "✅ Deployment completed — Plan #9\n\nService: CollectD Collector\nVersion: 2026.11.5\nEnvironment: ICPROD\nResult: 2/2 hosts completed successfully\nRegions: AMS, SYD\nDeployment: OLAM\nFailed jobs: 0"
             )
         );
+
+        let legacy = json!({
+            "scope":"plan",
+            "comment_template":LEGACY_PLAN_COMMENT_TEMPLATE,
+            "deployment_template":LEGACY_PLAN_DEPLOYMENT_TEMPLATE
+        });
+        let legacy_reports =
+            prepare(&set, &current, &serde_json::from_value(legacy).unwrap()).unwrap();
+        assert_eq!(legacy_reports[0].comment, reports[0].comment);
     }
 }

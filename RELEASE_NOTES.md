@@ -1,6 +1,6 @@
 GateTree-Ops
 
-- Unreleased: Jira and CX Plan updates now support a compact deployment summary with service, validated image version, environment, successful host count, regions, deployment method and failed-job count instead of a host-by-host comment.
+- Unreleased: Jira and CX Plan updates now use a compact deployment summary with service, validated image version, environment, successful host count, regions, deployment method and failed-job count. Saved Processes using the previous default host-by-host template are upgraded automatically when the comment is rendered.
 
 - Unreleased: New and upgraded workspaces include a `storage_collector` Thanos query that validates the deployed host, region and resolved deployment image version. Existing queries with the same name are preserved.
 
